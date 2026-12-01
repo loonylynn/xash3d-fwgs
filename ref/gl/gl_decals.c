@@ -213,12 +213,60 @@ static void R_DecalComputeBasis( msurface_t *surf, int flags, vec3_t textureSpac
 		R_DecalFixMirroring( textureSpaceBasis[2], textureSpaceBasis[0], textureSpaceBasis[1] );
 }
 
+
+// Rotate a decal's two surface-aligned axes by one of eight
+// stable orientations. The position/texture hash ensures that
+// the same decal keeps the same orientation across frames.
+static void R_DecalRotateBasis( vec3_t textureSpaceBasis[3],
+    const vec3_t position, int texture )
+{
+    static const float sineTable[8] = {
+        0.0f, 0.70710678f, 1.0f, 0.70710678f,
+        0.0f, -0.70710678f, -1.0f, -0.70710678f
+    };
+    static const float cosineTable[8] = {
+        1.0f, 0.70710678f, 0.0f, -0.70710678f,
+        -1.0f, -0.70710678f, 0.0f, 0.70710678f
+    };
+
+    vec3_t originalS, originalT;
+    unsigned int hash;
+    unsigned int rotation;
+    float sine, cosine;
+    int i;
+
+    hash = (unsigned int)(int)( position[0] * 8.0f ) * 73856093u;
+    hash ^= (unsigned int)(int)( position[1] * 8.0f ) * 19349663u;
+    hash ^= (unsigned int)(int)( position[2] * 8.0f ) * 83492791u;
+    hash ^= (unsigned int)texture * 2654435761u;
+    hash ^= hash >> 13;
+    hash *= 1274126177u;
+    hash ^= hash >> 16;
+
+    rotation = hash & 7u;
+    sine = sineTable[rotation];
+    cosine = cosineTable[rotation];
+
+    VectorCopy( textureSpaceBasis[0], originalS );
+    VectorCopy( textureSpaceBasis[1], originalT );
+
+    for( i = 0; i < 3; ++i )
+    {
+        textureSpaceBasis[0][i] =
+            cosine * originalS[i] + sine * originalT[i];
+        textureSpaceBasis[1][i] =
+            cosine * originalT[i] - sine * originalS[i];
+    }
+}
+
 static void R_SetupDecalTextureSpaceBasis( decal_t *pDecal, msurface_t *surf, int texture, vec3_t textureSpaceBasis[3], float decalWorldScale[2] )
 {
 	int	width, height;
 
 	// Compute the non-scaled decal basis
 	R_DecalComputeBasis( surf, pDecal->flags, textureSpaceBasis );
+    if( FBitSet( pDecal->flags, FDECAL_RANDOM_ROTATE ))
+        R_DecalRotateBasis( textureSpaceBasis, pDecal->position, texture );
 	R_GetDecalDimensions( texture, &width, &height );
 
 	// world width of decal = ptexture->width / pDecal->scale
@@ -638,6 +686,9 @@ static void R_DecalSurface( msurface_t *surf, decalinfo_t *decalinfo )
 	// Note that the decal basis vectors 0 and 1 will always lie in the same
 	// plane as the texture space basis vectorstextureVecsTexelsPerWorldUnits.
 	R_DecalComputeBasis( surf, decalinfo->m_Flags, decalinfo->m_Basis );
+    if( FBitSet( decalinfo->m_Flags, FDECAL_RANDOM_ROTATE ))
+        R_DecalRotateBasis( decalinfo->m_Basis,
+                decalinfo->m_Position, decalinfo->m_iTexture );
 
 	// Compute an effective width and height (axis aligned) in the parent texture space
 	// How does this work? decalBasis[0] represents the u-direction (width)

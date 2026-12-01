@@ -42,6 +42,8 @@ CVAR_DEFINE_AUTO( r_ripple_updatetime, "0.05", FCVAR_GLCONFIG, "how fast ripple 
 CVAR_DEFINE_AUTO( r_ripple_spawntime, "0.1", FCVAR_GLCONFIG, "how fast new ripples spawn" );
 CVAR_DEFINE_AUTO( r_large_lightmaps, "0", FCVAR_GLCONFIG|FCVAR_LATCH, "enable larger lightmap atlas textures (might break custom renderer mods)" );
 CVAR_DEFINE_AUTO( r_scene_scale, "1.0", FCVAR_GLCONFIG, "render the 3D scene at this fraction of the window resolution (0.1 to 8.0), HUD is unaffected" );
+CVAR_DEFINE_AUTO( r_temporal_feedback, "0", 0, "temporal frame-feedback strength (0 to 0.95)" );
+CVAR_DEFINE_AUTO( r_linear_lighting, "0", FCVAR_GLCONFIG|FCVAR_LATCH, "experimental linear-light lighting (requires renderer restart)" );
 
 
 gl_globals_t	tr;
@@ -1016,6 +1018,7 @@ static void GL_InitExtensionsBigGL( void )
 	GL_CheckExtension( "GL_ARB_vertex_buffer_object", vbofuncs, ARRAYSIZE( vbofuncs ), "gl_vertex_buffer_object", GL_ARB_VERTEX_BUFFER_OBJECT_EXT, 2.0 );
 	GL_CheckExtension( "GL_ARB_texture_multisample", multisampletexfuncs, ARRAYSIZE( multisampletexfuncs ), "gl_texture_multisample", GL_TEXTURE_MULTISAMPLE, 0 );
 	GL_CheckExtension( "GL_ARB_texture_compression_bptc", NULL, 0, "gl_texture_bptc_compression", GL_ARB_TEXTURE_COMPRESSION_BPTC, 0 );
+
 #if !XASH_GL_STATIC
 	if( glConfig.context == CONTEXT_TYPE_GL_CORE )
 		GL_CheckExtension( "shader_objects", shaderobjectsfuncs_gles, ARRAYSIZE( shaderobjectsfuncs_gles ), "gl_shaderobjects", GL_SHADER_OBJECTS_EXT, 2.0 );
@@ -1171,6 +1174,55 @@ void GL_InitExtensions( void )
 	GL_InitExtensionsBigGL();
 #endif
 
+	// sRGB texture formats are core in desktop GL 2.1.
+#if XASH_GLES
+	// GLES 3.0 provides the sized sRGB formats used by this renderer.
+	GL_SetExtension(GL_SRGB_TEXTURE_SUPPORT, glConfig.version_major >= 3);
+
+	// Compressed S3TC sRGB requires its own GLES extension.
+	GL_CheckExtension("GL_EXT_texture_compression_s3tc_srgb", NULL, 0, NULL, GL_SRGB_S3TC_SUPPORT, 0);
+
+	// Do not use the desktop framebuffer-sRGB capability on GLES.
+	GL_SetExtension(GL_SRGB_FRAMEBUFFER_SUPPORT, false);
+#else
+	// Ordinary sRGB texture formats are core in desktop GL 2.1.
+	GL_CheckExtension("GL_EXT_texture_sRGB", NULL, 0, NULL, GL_SRGB_TEXTURE_SUPPORT, 2.1);
+
+	// Desktop compressed S3TC sRGB requires both extensions.
+	if (!GL_CheckExtension("GL_EXT_texture_sRGB", NULL, 0, NULL, GL_SRGB_S3TC_SUPPORT, 0) ||
+		!GL_CheckExtension("GL_EXT_texture_compression_s3tc", NULL, 0, NULL, GL_SRGB_S3TC_SUPPORT, 0))
+	{
+		GL_SetExtension(GL_SRGB_S3TC_SUPPORT, false);
+	}
+
+	// Framebuffer sRGB is an independent capability.
+	if (!GL_CheckExtension("GL_ARB_framebuffer_sRGB", NULL, 0, NULL, GL_SRGB_FRAMEBUFFER_SUPPORT, 3.0))
+		GL_CheckExtension("GL_EXT_framebuffer_sRGB", NULL, 0, NULL, GL_SRGB_FRAMEBUFFER_SUPPORT, 0);
+#endif
+gEngfuncs.Con_Printf( "[OpenGL] sRGB capabilities: textures=%s, S3TC=%s, framebuffer=%s\n",
+	GL_Support( GL_SRGB_TEXTURE_SUPPORT ) ? "yes" : "no",
+	GL_Support( GL_SRGB_S3TC_SUPPORT ) ? "yes" : "no",
+	GL_Support( GL_SRGB_FRAMEBUFFER_SUPPORT ) ? "yes" : "no" );
+
+        if( r_linear_lighting.value > 0.0f )
+        {
+                int srgbWindow = 0;
+                int queryResult = gEngfuncs.GL_GetAttribute( REF_GL_FRAMEBUFFER_SRGB_CAPABLE, &srgbWindow );
+
+                if( GL_Support( GL_SRGB_FRAMEBUFFER_SUPPORT ) && queryResult == 0 && srgbWindow )
+                {
+                        gEngfuncs.Con_Printf( "[OpenGL] r_linear_lighting: sRGB-capable window confirmed; colour conversion is not enabled in this stage\n" );
+                }
+                else
+                {
+                        gEngfuncs.Con_Printf( S_WARN "[OpenGL] r_linear_lighting: sRGB window output unavailable (framebuffer support=%s, SDL attribute query=%s, value=%d)\n",
+                                GL_Support( GL_SRGB_FRAMEBUFFER_SUPPORT ) ? "yes" : "no",
+                                queryResult == 0 ? "success" : "failed",
+                                srgbWindow );
+                }
+        }
+
+
 	pglGetIntegerv( GL_MAX_TEXTURE_SIZE, &glConfig.max_2d_texture_size );
 	if( glConfig.max_2d_texture_size <= 0 ) glConfig.max_2d_texture_size = 256;
 
@@ -1262,6 +1314,8 @@ static void GL_InitCommands( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_vbo_detail );
 	gEngfuncs.Cvar_RegisterVariable( &r_large_lightmaps );
 	gEngfuncs.Cvar_RegisterVariable( &r_scene_scale );
+	gEngfuncs.Cvar_RegisterVariable( &r_temporal_feedback );
+		gEngfuncs.Cvar_RegisterVariable( &r_linear_lighting );
 
 	gEngfuncs.Cvar_RegisterVariable( &gl_extensions );
 	gEngfuncs.Cvar_RegisterVariable( &gl_3point );
@@ -1459,12 +1513,49 @@ void GL_CheckForErrors_( const char *filename, const int fileline )
 	if( !gl_check_errors.value || !gpGlobals->developer )
 		return;
 
-	int err = pglGetError();
+	/* GL_CHECK_ERROR_CALLSITE_DRAIN_V7: drain the full queue and report each callsite once. */
+	static unsigned int reportedFileHashes[128];
+	static int reportedLines[128];
+	static int reportedCount;
+	unsigned int fileHash = 5381u;
+	for( const unsigned char *p = (const unsigned char *)filename; *p; p++ )
+	        fileHash = (( fileHash << 5 ) + fileHash ) ^ *p;
+	GLenum firstError = GL_NO_ERROR;
+	GLenum err = GL_NO_ERROR;
+	int drained = 0;
+	qboolean report = true;
 
-	if( err == GL_NO_ERROR )
-		return;
+	while( drained < 256 && ( err = pglGetError() ) != GL_NO_ERROR )
+	{
+	        if( firstError == GL_NO_ERROR )
+	                firstError = err;
+	        drained++;
+	}
 
-	gEngfuncs.Con_Printf( S_OPENGL_ERROR "%s (at %s:%i)\n", GL_ErrorString( err ), filename, fileline );
+	if( firstError == GL_NO_ERROR )
+	        return;
+
+	for( int i = 0; i < reportedCount; i++ )
+	{
+	        if( reportedFileHashes[i] == fileHash && reportedLines[i] == fileline )
+	        {
+	                report = false;
+	                break;
+	        }
+	}
+
+	if( report )
+	{
+	        if( reportedCount < (int)( sizeof( reportedLines ) / sizeof( reportedLines[0] )))
+	        {
+	                reportedFileHashes[reportedCount] = fileHash;
+	                reportedLines[reportedCount] = fileline;
+	                reportedCount++;
+	        }
+	        gEngfuncs.Con_Printf(
+	                S_OPENGL_ERROR "%s (at %s:%i, drained=%d)\n",
+	                GL_ErrorString( firstError ), filename, fileline, drained );
+	}
 }
 
 void GL_SetupAttributes( int safegl )
@@ -1508,6 +1599,15 @@ void GL_SetupAttributes( int safegl )
 		}
 	}
 #endif // XASH_GLES
+
+#if !XASH_GLES && !XASH_GL4ES
+        // Request an sRGB-capable default framebuffer only for the experimental mode.
+        if( r_linear_lighting.value > 0.0f )
+        {
+                if( gEngfuncs.GL_SetAttribute( REF_GL_FRAMEBUFFER_SRGB_CAPABLE, 1 ) < 0 )
+                        gEngfuncs.Con_Printf( S_WARN "r_linear_lighting: SDL could not request an sRGB-capable window framebuffer\n" );
+        }
+#endif
 
 	if( gEngfuncs.Sys_CheckParm( "-gldebug" ))
 	{

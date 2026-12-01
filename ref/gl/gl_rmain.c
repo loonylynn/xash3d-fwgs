@@ -1185,6 +1185,11 @@ void R_RenderFrame( const ref_viewpass_t *rvp )
 	tr.realframecount++; // right called after viewmodel events
 	R_RenderScene();
 
+	// Composite after the complete 3D view, including the viewmodel.
+	if( !FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP ) &&
+	        !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ))
+	        GL_ApplyTemporalFeedback();
+
 	return;
 }
 

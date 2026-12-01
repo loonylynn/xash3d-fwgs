@@ -206,6 +206,18 @@ typedef struct
 	gl_rendertarget_t msaa;   // 3D passes when multisampling, resolved into scene
 	gl_rendertarget_t scene;  // 3D passes, sized by r_scene_scale
 	gl_rendertarget_t screen; // 2D pass, sized like the window
+	gl_rendertarget_t history; // previous composited frame
+	gl_rendertarget_t feedback_source; // current frame snapshot
+	gl_rendertarget_t viewmodel_mask; // current viewmodel coverage, shares scene depth/stencil
+	gl_rendertarget_t viewmodel_mask_history; // previous viewmodel coverage
+	GLuint depth_current;
+	GLuint depth_history;
+	int depth_width;
+	int depth_height;
+	matrix4x4 previous_view_projection;
+	qboolean previous_view_projection_valid;
+	qboolean history_valid;
+	qboolean history_failed;
 	qboolean failed;
 } gl_rendertargets_t;
 
@@ -358,6 +370,9 @@ void GL_FreeRenderTargets( void );
 void GL_GetSceneTargetSize( int *width, int *height );
 void GL_BindSceneTarget( void );
 void GL_BindScreenTarget( void );
+void GL_ApplyTemporalFeedback( void );
+qboolean GL_BeginTemporalViewModelMask( void );
+void GL_EndTemporalViewModelMask( qboolean active );
 void GL_BindWindowTarget( void );
 void GL_PresentScreenTarget( void );
 #else
@@ -365,6 +380,9 @@ static inline void GL_CheckRenderTargets( void ) { }
 static inline void GL_FreeRenderTargets( void ) { }
 static inline void GL_BindSceneTarget( void ) { }
 static inline void GL_BindScreenTarget( void ) { }
+static inline void GL_ApplyTemporalFeedback( void ) { }
+static inline qboolean GL_BeginTemporalViewModelMask( void ) { return false; }
+static inline void GL_EndTemporalViewModelMask( qboolean active ) { (void)active; }
 static inline void GL_BindWindowTarget( void ) { }
 static inline void GL_PresentScreenTarget( void ) { }
 static inline void GL_GetSceneTargetSize( int *width, int *height )
@@ -613,6 +631,9 @@ enum
 	GL_FRAMEBUFFER_OBJECT_EXT,
 	GL_FRAMEBUFFER_BLIT_EXT,
 	GL_FRAMEBUFFER_MULTISAMPLE_EXT,
+	GL_SRGB_TEXTURE_SUPPORT,
+	GL_SRGB_S3TC_SUPPORT,
+	GL_SRGB_FRAMEBUFFER_SUPPORT,
 	GL_EXTCOUNT,		// must be last
 };
 
@@ -833,6 +854,8 @@ extern convar_t r_ripple_updatetime;
 extern convar_t r_ripple_spawntime;
 extern convar_t r_large_lightmaps;
 extern convar_t r_scene_scale;
+extern convar_t r_temporal_feedback;
+extern convar_t r_linear_lighting;
 
 //
 // engine shared convars

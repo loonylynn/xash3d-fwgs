@@ -672,8 +672,24 @@ GL_DrawAliasShadow
 */
 static void GL_DrawAliasShadow( aliashdr_t *paliashdr )
 {
+	qboolean preserveViewModelMask = false;
+#if !XASH_GLES
+	preserveViewModelMask = RI.currententity == tr.viewent &&
+		tr.targets.viewmodel_mask.fbo && r_temporal_feedback.value > 0.0001f &&
+		glState.stencilEnabled;
+#endif
+
 	if( FBitSet( RI.currententity->curstate.effects, EF_NOSHADOW ))
 		return;
+
+	// Keep projected alias shadows out of the temporal viewmodel mask.
+#if !XASH_GLES
+	if( preserveViewModelMask )
+	{
+		pglPushAttrib( GL_ENABLE_BIT | GL_STENCIL_BUFFER_BIT );
+		pglStencilMask( 0 );
+	}
+#endif
 
 	if( glState.stencilEnabled )
 		pglEnable( GL_STENCIL_TEST );
@@ -731,6 +747,11 @@ static void GL_DrawAliasShadow( aliashdr_t *paliashdr )
 		pglEnd();
 	}
 
+#if !XASH_GLES
+	if( preserveViewModelMask )
+		pglPopAttrib();
+	else
+#endif
 	if( glState.stencilEnabled )
 		pglDisable( GL_STENCIL_TEST );
 }

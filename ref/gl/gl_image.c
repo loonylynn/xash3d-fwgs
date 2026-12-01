@@ -585,19 +585,24 @@ static void GL_SetTextureFormat( gl_texture_t *tex, pixformat_t format, int chan
 {
 	qboolean	haveColor = ( channelMask & IMAGE_HAS_COLOR );
 	qboolean	haveAlpha = ( channelMask & IMAGE_HAS_ALPHA );
+	qboolean useSRGB;
+	qboolean useSRGBS3TC;
 
 	Assert( tex != NULL );
+	useSRGB = FBitSet( tex->flags, TF_SRGB ) && GL_Support( GL_SRGB_TEXTURE_SUPPORT );
+	useSRGBS3TC = useSRGB && GL_Support( GL_SRGB_S3TC_SUPPORT );
+
 
 	if( ImageCompressed( format ))
 	{
 		switch( format )
 		{
-		case PF_DXT1: tex->format = GL_COMPRESSED_RGB_S3TC_DXT1_EXT; break;	// never use DXT1 with 1-bit alpha
-		case PF_DXT3: tex->format = GL_COMPRESSED_RGBA_S3TC_DXT3_EXT; break;
-		case PF_DXT5: tex->format = GL_COMPRESSED_RGBA_S3TC_DXT5_EXT; break;
+		case PF_DXT1: tex->format = useSRGBS3TC ? GL_COMPRESSED_SRGB_S3TC_DXT1_EXT : GL_COMPRESSED_RGB_S3TC_DXT1_EXT; break;
+		case PF_DXT3: tex->format = useSRGBS3TC ? GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT : GL_COMPRESSED_RGBA_S3TC_DXT3_EXT; break;
+		case PF_DXT5: tex->format = useSRGBS3TC ? GL_COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT : GL_COMPRESSED_RGBA_S3TC_DXT5_EXT; break;
 		case PF_BC6H_SIGNED: tex->format = GL_COMPRESSED_RGB_BPTC_SIGNED_FLOAT_ARB; break;
 		case PF_BC6H_UNSIGNED: tex->format = GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT_ARB; break;
-		case PF_BC7_SRGB:
+		case PF_BC7_SRGB: tex->format = GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM_ARB; break;
 		case PF_BC7_UNORM: tex->format = GL_COMPRESSED_RGBA_BPTC_UNORM_ARB; break;
 		case PF_ATI2: tex->format = GL_COMPRESSED_RED_GREEN_RGTC2_EXT; break;
 		}
@@ -652,20 +657,30 @@ static void GL_SetTextureFormat( gl_texture_t *tex, pixformat_t format, int chan
 			break;
 		case 2: tex->format = GL_LUMINANCE8_ALPHA8; break;
 		case 3:
-			switch( bits )
+			if( useSRGB )
+				tex->format = GL_SRGB8;
+			else
 			{
-			case 16: tex->format = GL_RGB5; break;
-			case 32: tex->format = GL_RGB8; break;
-			default: tex->format = GL_RGB; break;
+				switch( bits )
+				{
+				case 16: tex->format = GL_RGB5; break;
+				case 32: tex->format = GL_RGB8; break;
+				default: tex->format = GL_RGB; break;
+				}
 			}
 			break;
 		case 4:
 		default:
-			switch( bits )
+			if( useSRGB )
+				tex->format = GL_SRGB8_ALPHA8;
+			else
 			{
-			case 16: tex->format = GL_RGBA4; break;
-			case 32: tex->format = GL_RGBA8; break;
-			default: tex->format = GL_RGBA; break;
+				switch( bits )
+				{
+				case 16: tex->format = GL_RGBA4; break;
+				case 32: tex->format = GL_RGBA8; break;
+				default: tex->format = GL_RGBA; break;
+				}
 			}
 			break;
 		}

@@ -3310,7 +3310,6 @@ void R_StudioDrawStencilShadowOverlay( void )
 	pglDisable( GL_TEXTURE_2D );
 	pglDisable( GL_ALPHA_TEST );
 	pglDisable( GL_FOG );
-	pglDisable( GL_LIGHTING );
 	pglDisable( GL_CULL_FACE );
 	pglEnable( GL_BLEND );
 	pglBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
@@ -3971,7 +3970,6 @@ static void R_StudioDrawRagdollDecalsForMesh( mstudiomesh_t *mesh )
 			else
 				pglColor4f( 0.58f, 0.018f, 0.012f, 0.92f );
 
-			pglBegin( GL_POLYGON );
 			qboolean fragmentValid = true;
 			for( int corner = 0; corner < 3; ++corner )
 			{
@@ -5667,9 +5665,25 @@ R_StudioDrawPointsShadow
 static void R_StudioDrawPointsShadow( void )
 {
 	vec3_t		point;
+	qboolean preserveViewModelMask = false;
+#if !XASH_GLES
+	preserveViewModelMask = RI.currententity == tr.viewent &&
+		tr.targets.viewmodel_mask.fbo && r_temporal_feedback.value > 0.0001f &&
+		glState.stencilEnabled;
+#endif
 
 	if( FBitSet( RI.currententity->curstate.effects, EF_NOSHADOW ))
 		return;
+
+	// Preserve the temporal stencil state around projected shadow geometry.
+	// The shadow itself must not contribute to viewmodel coverage.
+#if !XASH_GLES
+	if( preserveViewModelMask )
+	{
+		pglPushAttrib( GL_ENABLE_BIT | GL_STENCIL_BUFFER_BIT );
+		pglStencilMask( 0 );
+	}
+#endif
 
 	if( glState.stencilEnabled )
 		pglEnable( GL_STENCIL_TEST );
@@ -5712,6 +5726,11 @@ static void R_StudioDrawPointsShadow( void )
 		}
 	}
 
+#if !XASH_GLES
+	if( preserveViewModelMask )
+		pglPopAttrib();
+	else
+#endif
 	if( glState.stencilEnabled )
 		pglDisable( GL_STENCIL_TEST );
 }
@@ -6426,24 +6445,28 @@ void R_DrawViewModel( void )
 
 	R_GatherPlayerLight( view );
 
+	// Clear the reserved stencil bit even on frames where the viewmodel is
+	// hidden, the player is dead, or the camera is in third person.
+	qboolean temporalViewModelMask = GL_BeginTemporalViewModelMask();
+
 	if( r_drawviewmodel->value == 0 )
-		return;
+		goto done;
 
 	if( ENGINE_GET_PARM( PARM_THIRDPERSON ))
-		return;
+		goto done;
 
 	// ignore in thirdperson, camera view or client is died
 	if( FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP ) || ENGINE_GET_PARM( PARM_LOCAL_HEALTH ) <= 0 || !CL_IsViewEntityLocalPlayer())
-		return;
+		goto done;
 
 	tr.blend = CL_FxBlend( view ) / 255.0f;
 	if( !R_ModelOpaque( view->curstate.rendermode ) && tr.blend <= 0.0f )
-		return; // invisible ?
+		goto done; // invisible ?
 
 	RI.currententity = view;
 
 	if( !RI.currententity->model )
-		return;
+		goto done;
 
 	// adjust the depth range to prevent view model from poking into walls
 	pglDepthRange( gldepthmin, gldepthmin + VIEWMODEL_DEPTH_RANGE * ( gldepthmax - gldepthmin ));
@@ -6460,8 +6483,11 @@ void R_DrawViewModel( void )
 		break;
 	}
 
-	// restore depth range
+	// restore depth range and the caller's stencil state
 	pglDepthRange( gldepthmin, gldepthmax );
+
+done:
+	GL_EndTemporalViewModelMask( temporalViewModelMask );
 }
 
 /*
