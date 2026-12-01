@@ -992,8 +992,6 @@ static void R_DrawEntitiesOnList( void )
 	}
 
 	GL_CheckForErrors();
-
-	GL_CheckForErrors();
 }
 
 /*
