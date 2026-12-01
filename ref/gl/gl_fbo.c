@@ -192,6 +192,8 @@ static qboolean GL_EnsureTemporalDepth( int width, int height )
 		tr.targets.depth_height == height )
 		return true;
 
+	tr.targets.temporal_depth_valid = false;
+
 	if( tr.targets.depth_current )
 		pglDeleteTextures( 1, &tr.targets.depth_current );
 
