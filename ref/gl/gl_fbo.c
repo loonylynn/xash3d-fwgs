@@ -910,7 +910,6 @@ static qboolean GL_CaptureTemporalViewModelMask( void )
 #else
 	gl_rendertarget_t *scene = &tr.targets.scene;
 	gl_rendertarget_t *mask = &tr.targets.viewmodel_mask;
-	float maskDecay = bound( 0.0f, r_temporal_feedback.value, 0.80f );
 
 	if( !scene->depth || !mask->fbo || !mask->texnum ||
 		!tr.targets.viewmodel_mask_history.fbo )
@@ -958,27 +957,10 @@ static qboolean GL_CaptureTemporalViewModelMask( void )
 		/* TEMPORAL_MASK_PROGRAM_ORDER_TEST_V8_1: keep fixed-function history quad out of any scene shader program. */
 	pglUseProgramObjectARB( 0 );
 
-// Carry previous coverage forward using the same per-frame retention as
-	// the color feedback. Blend is disabled so the mask decays exactly once.
-	if( tr.targets.history_valid && maskDecay > 0.0001f )
-	{
-		GL_Bind( XASH_TEXTURE0, tr.targets.viewmodel_mask_history.texnum );
-		pglEnable( GL_TEXTURE_2D );
-		pglDisable( GL_BLEND );
-		pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
-		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
-		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
-		pglColor4f( maskDecay, maskDecay, maskDecay, maskDecay );
-		pglBegin( GL_QUADS );
-			pglTexCoord2f( 0.0f, 1.0f ); pglVertex2f( -1.0f,  1.0f );
-			pglTexCoord2f( 1.0f, 1.0f ); pglVertex2f(  1.0f,  1.0f );
-			pglTexCoord2f( 1.0f, 0.0f ); pglVertex2f(  1.0f, -1.0f );
-			pglTexCoord2f( 0.0f, 0.0f ); pglVertex2f( -1.0f, -1.0f );
-		pglEnd();
-		GL_TemporalDebugDrainErrors( "mask after history accumulation quad", 1u << 14 );
-		pglDisable( GL_TEXTURE_2D );
-		GL_TemporalDebugDrainErrors( "mask after disabling history texture", 1u << 14 );
-	}
+	// Keep this texture as the current frame's viewmodel coverage only.
+	// The previous frame's mask lives in viewmodel_mask_history. Accumulating
+	// old coverage here would misclassify old weapon positions as current
+	// viewmodel pixels in the reprojection shader.
 
 	pglEnable( GL_STENCIL_TEST );
 	pglStencilMask( 0 );
