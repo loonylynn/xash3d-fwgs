@@ -216,6 +216,7 @@ typedef struct
 	int depth_height;
 	matrix4x4 previous_view_projection;
 	qboolean previous_view_projection_valid;
+	qboolean temporal_depth_valid;
 	qboolean history_valid;
 	qboolean history_failed;
 	qboolean failed;
@@ -370,6 +371,7 @@ void GL_FreeRenderTargets( void );
 void GL_GetSceneTargetSize( int *width, int *height );
 void GL_BindSceneTarget( void );
 void GL_BindScreenTarget( void );
+qboolean GL_CaptureTemporalDepth( void );
 void GL_ApplyTemporalFeedback( void );
 qboolean GL_BeginTemporalViewModelMask( void );
 void GL_EndTemporalViewModelMask( qboolean active );
@@ -380,6 +382,7 @@ static inline void GL_CheckRenderTargets( void ) { }
 static inline void GL_FreeRenderTargets( void ) { }
 static inline void GL_BindSceneTarget( void ) { }
 static inline void GL_BindScreenTarget( void ) { }
+static inline qboolean GL_CaptureTemporalDepth( void ) { return false; }
 static inline void GL_ApplyTemporalFeedback( void ) { }
 static inline qboolean GL_BeginTemporalViewModelMask( void ) { return false; }
 static inline void GL_EndTemporalViewModelMask( qboolean active ) { (void)active; }
