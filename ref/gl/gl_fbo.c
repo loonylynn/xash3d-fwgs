@@ -76,6 +76,7 @@ static void GL_FreeTemporalResources( void )
 	tr.targets.depth_history = 0;
 	tr.targets.depth_width = 0;
 	tr.targets.depth_height = 0;
+	tr.targets.temporal_depth_valid = false;
 
 	tr.targets.history_valid = false;
 	tr.targets.history_failed = false;
@@ -1042,9 +1043,16 @@ static qboolean GL_CaptureTemporalViewModelMask( void )
 }
 
 
-static qboolean GL_CaptureTemporalDepth( void )
+qboolean GL_CaptureTemporalDepth( void )
 {
 	gl_rendertarget_t *scene = &tr.targets.scene;
+
+	// Reset first so a failed or skipped capture can never reuse last frame's depth.
+	tr.targets.temporal_depth_valid = false;
+
+	if( r_temporal_feedback.value <= 0.0001f ||
+		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_DRAW_OVERVIEW | RF_ONLY_CLIENTDRAW ))
+		return false;
 
 	// Depth copying from a multisampled target is not used by this pass.
 	if( !scene->fbo || tr.targets.msaa.fbo ||
@@ -1065,6 +1073,8 @@ static qboolean GL_CaptureTemporalDepth( void )
 
 	// The raw texture binding is not an engine texture-pool index.
 	glState.currentTextures[glState.activeTMU] = 0;
+	tr.targets.temporal_depth_valid = true;
+	GL_TemporalDebugDrainErrors( "pre-viewmodel world depth capture", 1u << 1 );
 
 	return true;
 }
@@ -1411,11 +1421,9 @@ void GL_ApplyTemporalFeedback( void )
 		return;
 	}
 
-	// Capture depth and viewmodel coverage before resolving color. Always
-	// restore the screen target, even if a capture cannot be completed.
-	qboolean temporalDepthCaptured = GL_CaptureTemporalDepth();
-	GL_TemporalDebugDrainErrors( "depth capture", 1u << 1 );
-	if( !temporalDepthCaptured )
+	// World depth was captured after world/water rendering and before the
+	// viewmodel. The mask is captured here, after the viewmodel has marked stencil.
+	if( !tr.targets.temporal_depth_valid )
 	{
 		GL_BindScreenTarget();
 		return;
