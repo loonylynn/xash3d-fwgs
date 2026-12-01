@@ -991,16 +991,6 @@ static void R_DrawEntitiesOnList( void )
 
 	GL_CheckForErrors();
 
-	pglDisable( GL_BLEND );	// Trinity Render issues
-
-	if( !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ))
-		R_DrawViewModel();
-
-	// All studio models, including the viewmodel, have completed their
-	// normal visibility checks. Refresh only this frame's visible cache set.
-	R_StudioAmbientUpdate();
-	gEngfuncs.CL_ExtraUpdate();
-
 	GL_CheckForErrors();
 }
 
@@ -1050,6 +1040,18 @@ void R_RenderScene( void )
 	R_DrawEntitiesOnList();
 
 	R_DrawWaterSurfaces();
+
+	// Draw the viewmodel after the world and water so the final image pass
+	// includes it together with all other visible 3D elements.
+	if( !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ))
+	{
+		pglDisable( GL_BLEND );	// Trinity Render issues
+		R_DrawViewModel();
+	}
+
+	R_StudioAmbientUpdate();
+	gEngfuncs.CL_ExtraUpdate();
+	GL_CheckForErrors();
 }
 
 void R_GammaChanged( qboolean do_reset_gamma )
@@ -1182,6 +1184,10 @@ void R_RenderFrame( const ref_viewpass_t *rvp )
 
 	tr.realframecount++; // right called after viewmodel events
 	R_RenderScene();
+
+	// Composite the completed 3D view, including the first-person viewmodel.
+	if( !FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW ))
+		GL_ApplyTemporalFeedback();
 
 	return;
 }

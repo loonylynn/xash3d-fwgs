@@ -16,6 +16,30 @@ GNU General Public License for more details.
 #include "gl_local.h"
 
 #if !XASH_GLES || !XASH_GL_STATIC
+
+static GLuint s_temporalProgram;
+static GLint s_temporalLocCurrent = -1;
+static GLint s_temporalLocHistory = -1;
+static GLint s_temporalLocCurrentDepth = -1;
+static GLint s_temporalLocPreviousDepth = -1;
+static GLint s_temporalLocInverseCurrent = -1;
+static GLint s_temporalLocPreviousVP = -1;
+static GLint s_temporalLocStrength = -1;
+static GLint s_temporalLocCurrentVM = -1;
+static GLint s_temporalLocPreviousVM = -1;
+static GLint s_temporalLocDepthNear = -1;
+static GLint s_temporalLocDepthFar = -1;
+static GLint s_temporalLocDepthTolerance = -1;
+
+#define TEMPORAL_VIEWMODEL_STENCIL_BIT 0x01u
+
+static void GL_FreeTemporalProgram( void );
+static void GL_FreeTemporalResources( void );
+static qboolean GL_EnsureTemporalDepth( int width, int height );
+static qboolean GL_EnsureTemporalViewModelMask( int width, int height );
+static qboolean GL_CaptureTemporalViewModelMask( void );
+static void GL_TemporalDebugDrainErrors( const char *stage, unsigned int stageBit );
+
 static void GL_FreeRenderTarget( gl_rendertarget_t *target )
 {
 	if( target->fbo )
@@ -32,6 +56,35 @@ static void GL_FreeRenderTarget( gl_rendertarget_t *target )
 
 	memset( target, 0, sizeof( *target ));
 }
+
+static void GL_FreeTemporalResources( void )
+{
+	// The viewmodel mask FBO borrows the scene depth/stencil renderbuffer.
+	// Free it before the scene target that owns that renderbuffer.
+	GL_FreeRenderTarget( &tr.targets.viewmodel_mask );
+	GL_FreeRenderTarget( &tr.targets.viewmodel_mask_history );
+	GL_FreeRenderTarget( &tr.targets.history );
+	GL_FreeRenderTarget( &tr.targets.feedback_source );
+
+	if( tr.targets.depth_current )
+		pglDeleteTextures( 1, &tr.targets.depth_current );
+
+	if( tr.targets.depth_history )
+		pglDeleteTextures( 1, &tr.targets.depth_history );
+
+	tr.targets.depth_current = 0;
+	tr.targets.depth_history = 0;
+	tr.targets.depth_width = 0;
+	tr.targets.depth_height = 0;
+	tr.targets.temporal_depth_valid = false;
+
+	tr.targets.history_valid = false;
+	tr.targets.history_failed = false;
+	tr.targets.previous_view_projection_valid = false;
+
+	GL_FreeTemporalProgram();
+}
+
 
 static GLuint GL_CreateRenderbuffer( GLenum format, int width, int height, int samples )
 {
@@ -116,6 +169,190 @@ static qboolean GL_CreateRenderTarget( gl_rendertarget_t *rt, const char *name, 
 	return true;
 }
 
+
+
+static qboolean GL_EnsureTemporalDepth( int width, int height )
+{
+	if( width <= 0 || height <= 0 )
+		return false;
+
+	if( !GL_Support( GL_DEPTH_TEXTURE ) ||
+		!GL_Support( GL_SHADER_OBJECTS_EXT ) ||
+		!GL_Support( GL_SHADER_GLSL100_EXT ) ||
+		glConfig.max_teximage_units < 6 )
+	{
+		gEngfuncs.Con_Printf(
+			S_WARN "Temporal reprojection requires depth textures, GLSL and six texture units\n" );
+		tr.targets.history_failed = true;
+		return false;
+	}
+
+	if( tr.targets.depth_current && tr.targets.depth_history &&
+		tr.targets.depth_width == width &&
+		tr.targets.depth_height == height )
+		return true;
+
+	tr.targets.temporal_depth_valid = false;
+
+	if( tr.targets.depth_current )
+		pglDeleteTextures( 1, &tr.targets.depth_current );
+
+	if( tr.targets.depth_history )
+		pglDeleteTextures( 1, &tr.targets.depth_history );
+
+	tr.targets.depth_current = 0;
+	tr.targets.depth_history = 0;
+
+	GL_SelectTexture( XASH_TEXTURE0 );
+
+	pglGenTextures( 1, &tr.targets.depth_current );
+	pglGenTextures( 1, &tr.targets.depth_history );
+
+	GLuint textures[2] = {
+		tr.targets.depth_current,
+		tr.targets.depth_history
+	};
+
+	for( int i = 0; i < 2; i++ )
+	{
+		if( !textures[i] )
+			continue;
+
+		pglBindTexture( GL_TEXTURE_2D, textures[i] );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+
+		pglTexImage2D(
+			GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24,
+			width, height, 0,
+			GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL );
+	}
+
+	pglBindTexture( GL_TEXTURE_2D, 0 );
+	glState.currentTextures[glState.activeTMU] = 0;
+
+	if( !tr.targets.depth_current || !tr.targets.depth_history )
+	{
+		gEngfuncs.Con_Printf( S_WARN "Temporal reprojection: depth texture allocation failed\n" );
+		tr.targets.history_failed = true;
+		return false;
+	}
+
+	tr.targets.depth_width = width;
+	tr.targets.depth_height = height;
+	tr.targets.history_valid = false;
+	tr.targets.previous_view_projection_valid = false;
+
+	return true;
+}
+
+
+static qboolean GL_EnsureTemporalViewModelMask( int width, int height )
+{
+#if XASH_GLES
+	(void)width;
+	(void)height;
+	return false;
+#else
+	gl_rendertarget_t *mask = &tr.targets.viewmodel_mask;
+	gl_rendertarget_t *history = &tr.targets.viewmodel_mask_history;
+	gl_rendertarget_t *scene = &tr.targets.scene;
+	if( width <= 0 || height <= 0 || !glState.stencilEnabled ||
+		glConfig.stencil_bits < 1 || !scene->fbo || !scene->depth ||
+		tr.targets.msaa.fbo )
+	{
+		gEngfuncs.Con_Printf(
+			S_WARN "Temporal reprojection requires a scene stencil buffer for the viewmodel mask\n" );
+		return false;
+	}
+
+	if( mask->fbo && history->fbo &&
+		mask->width == width && mask->height == height &&
+		history->width == width && history->height == height )
+		return true;
+
+	GL_FreeRenderTarget( mask );
+	GL_FreeRenderTarget( history );
+
+	if( !GL_CreateRenderTarget(
+			mask, "*fbo_temporal_viewmodel_mask",
+			width, height, 0, RT_COLOR_TEXTURE ) )
+	{
+		gEngfuncs.Con_Printf(
+			S_WARN "Temporal reprojection: couldn't create viewmodel mask target\n" );
+		return false;
+	}
+
+	if( !GL_CreateRenderTarget(
+			history, "*fbo_temporal_viewmodel_mask_history",
+			width, height, 0, RT_COLOR_TEXTURE ) )
+	{
+		GL_FreeRenderTarget( mask );
+		gEngfuncs.Con_Printf(
+			S_WARN "Temporal reprojection: couldn't create viewmodel mask history target\n" );
+		return false;
+	}
+
+	// Reuse the scene's packed depth/stencil renderbuffer. The second FBO
+	// exposes the same stencil samples as a color texture without redrawing
+	// the viewmodel or reading pixels back to the CPU.
+	pglBindFramebuffer( GL_FRAMEBUFFER, mask->fbo );
+	pglFramebufferRenderbuffer(
+		GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, scene->depth );
+	pglFramebufferRenderbuffer(
+		GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, scene->depth );
+
+	GLenum status = pglCheckFramebufferStatus( GL_FRAMEBUFFER );
+	pglBindFramebuffer( GL_FRAMEBUFFER, 0 );
+
+	if( status != GL_FRAMEBUFFER_COMPLETE )
+	{
+		gEngfuncs.Con_Printf(
+			S_WARN "Temporal reprojection: viewmodel mask framebuffer is incomplete (0x%x)\n", status );
+		GL_FreeRenderTarget( mask );
+		GL_FreeRenderTarget( history );
+		return false;
+	}
+
+	tr.targets.history_valid = false;
+	tr.targets.previous_view_projection_valid = false;
+	return true;
+#endif
+}
+
+
+static void GL_EnsureTemporalHistory( int width, int height )
+{
+	if( width <= 0 || height <= 0 || tr.targets.history_failed )
+		return;
+
+	if( tr.targets.history.fbo &&
+		tr.targets.history.width == width &&
+		tr.targets.history.height == height )
+		return;
+
+	// Temporal feedback needs only a previous completed colour frame. It does
+	// not require depth reprojection, a viewmodel mask, or a second source copy.
+	GL_FreeRenderTarget( &tr.targets.history );
+	GL_FreeRenderTarget( &tr.targets.feedback_source );
+
+	tr.targets.history_valid = false;
+
+	if( !GL_CreateRenderTarget(
+			&tr.targets.history,
+			"*fbo_temporal_history",
+			width, height, 0, RT_COLOR_TEXTURE ) )
+	{
+		tr.targets.history_failed = true;
+		gEngfuncs.Con_Printf(
+			S_ERROR "Screen-space feedback: couldn't create history target\n" );
+		return;
+	}
+}
+
+
 /*
 ================
 GL_FreeRenderTargets
@@ -125,6 +362,7 @@ deletes all render targets, rendering goes directly to the window afterwards
 */
 void GL_FreeRenderTargets( void )
 {
+	GL_FreeTemporalResources();
 	GL_FreeRenderTarget( &tr.targets.msaa );
 	GL_FreeRenderTarget( &tr.targets.scene );
 	GL_FreeRenderTarget( &tr.targets.screen );
@@ -133,10 +371,14 @@ void GL_FreeRenderTargets( void )
 
 static int GL_SceneTargetSamples( void )
 {
+	if( r_temporal_feedback.value > 0.0001f )
+		return 0;
+
 	if( glConfig.max_multisamples <= 1 || !gl_msaa.value )
 		return 0;
 
-	if( !GL_Support( GL_FRAMEBUFFER_MULTISAMPLE_EXT ) || !GL_Support( GL_FRAMEBUFFER_BLIT_EXT ))
+	if( !GL_Support( GL_FRAMEBUFFER_MULTISAMPLE_EXT ) ||
+		!GL_Support( GL_FRAMEBUFFER_BLIT_EXT ))
 		return 0;
 
 	GLint max_samples = 0;
@@ -198,9 +440,14 @@ void GL_CheckRenderTargets( void )
 {
 	int width, height;
 	float scale = bound( 0.1f, r_scene_scale.value, 8.0f );
-	qboolean wanted = scale != 1.0f;
+	float blurStrength = bound( 0.0f, r_temporal_feedback.value, 0.95f );
+	qboolean blurWanted = blurStrength > 0.0001f;
+	qboolean wanted = scale != 1.0f || blurWanted;
 
 	GL_GetWindowSize( &width, &height );
+
+        if( !blurWanted )
+		GL_FreeTemporalResources();
 
 	if( FBitSet( r_scene_scale.flags, FCVAR_CHANGED ))
 	{
@@ -225,6 +472,8 @@ void GL_CheckRenderTargets( void )
 		&& tr.targets.screen.width == width && tr.targets.screen.height == height
 		&& tr.targets.msaa.samples == samples )
 	{
+	        GL_EnsureTemporalHistory( width, height );
+
 		pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
 		glState.sceneTargetDrawn = false;
 		return;
@@ -255,13 +504,15 @@ void GL_CheckRenderTargets( void )
 		return;
 	}
 
+	GL_EnsureTemporalHistory( width, height );
 	gEngfuncs.Con_Reportf( "%s: scene %dx%d (%dx MSAA), screen %dx%d\n", __func__, scene_width, scene_height, samples, width, height );
 
 	pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
 }
 
-static void GL_DrawTargetQuad( const gl_rendertarget_t *rt, int x, int y, int width, int height, GLint filter )
+static void GL_DrawTargetQuad( const gl_rendertarget_t *rt, int x, int y, int width, int height, GLint filter, float alpha )
 {
+        alpha = bound( 0.0f, alpha, 1.0f );
 	matrix4x4 m;
 
 	if( !rt->texnum )
@@ -282,15 +533,24 @@ static void GL_DrawTargetQuad( const gl_rendertarget_t *rt, int x, int y, int wi
 	GL_Cull( GL_NONE );
 	pglDisable( GL_DEPTH_TEST );
 	pglDepthMask( GL_FALSE );
-	pglDisable( GL_BLEND );
+	if( alpha < 0.9999f )
+        {
+                pglEnable( GL_BLEND );
+                pglBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
+        }
+        else
+        {
+                pglDisable( GL_BLEND );
+        }
 	pglDisable( GL_ALPHA_TEST );
 	pglDisable( GL_FOG );
-	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	pglColor4f( 1.0f, 1.0f, 1.0f, alpha );
 
 	GL_Bind( XASH_TEXTURE0, rt->texnum );
 	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter );
 	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter );
-	pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE );
+	pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE,
+        alpha < 0.9999f ? GL_MODULATE : GL_REPLACE );
 
 	pglBegin( GL_QUADS );
 		pglTexCoord2f( 0.0f, 1.0f );
@@ -303,6 +563,12 @@ static void GL_DrawTargetQuad( const gl_rendertarget_t *rt, int x, int y, int wi
 		pglVertex2f( 0.0f, height );
 	pglEnd();
 
+        if( alpha < 0.9999f )
+        {
+                pglDisable( GL_BLEND );
+                pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE );
+        }
+
 	pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
 }
 
@@ -312,6 +578,633 @@ static void GL_BlitTarget( const gl_rendertarget_t *src, GLuint dst_fbo, int dst
 	pglBindFramebuffer( GL_DRAW_FRAMEBUFFER, dst_fbo );
 	pglBlitFramebuffer( 0, 0, src->width, src->height, dst_x, dst_y, dst_x + dst_width, dst_y + dst_height, GL_COLOR_BUFFER_BIT, filter );
 }
+
+static const char s_temporalVertexShader[] =
+	"#version 120\n"
+	"varying vec2 v_uv;\n"
+	"void main()\n"
+	"{\n"
+	"    gl_Position = gl_Vertex;\n"
+	"    v_uv = gl_MultiTexCoord0.st;\n"
+	"}\n";
+
+static const char s_temporalFragmentShader[] =
+	"#version 120\n"
+	"uniform sampler2D uCurrent;\n"
+	"uniform sampler2D uHistory;\n"
+	"uniform sampler2D uCurrentDepth;\n"
+	"uniform sampler2D uPreviousDepth;\n"
+	"uniform sampler2D uCurrentVM;\n"
+	"uniform sampler2D uPreviousVM;\n"
+	"uniform mat4 uInverseCurrentVP;\n"
+	"uniform mat4 uPreviousVP;\n"
+	"uniform float uStrength;\n"
+	"uniform float uDepthNear;\n"
+	"uniform float uDepthFar;\n"
+	"uniform float uDepthTolerance;\n"
+	"varying vec2 v_uv;\n"
+	"\n"
+	"void main()\n"
+	"{\n"
+	"    vec4 currentColor = texture2D( uCurrent, v_uv );\n"
+	"    float currentDepth = texture2D( uCurrentDepth, v_uv ).r;\n"
+	"    float currentIsViewmodel = texture2D( uCurrentVM, v_uv ).r;\n"
+	"    float previousIsViewmodelAtCurrentUV = texture2D( uPreviousVM, v_uv ).r;\n"
+	"    vec2 previousUV = v_uv;\n"
+	"    bool historyValid = false;\n"
+	"\n"
+	"    if( currentIsViewmodel > 0.5 )\n"
+	"    {\n"
+	"        // Blend weapon history only where the previous frame also had\n"
+	"        // weapon coverage at this screen position.\n"
+	"        historyValid = previousIsViewmodelAtCurrentUV > 0.01;\n"
+	"    }\n"
+	"    else if( previousIsViewmodelAtCurrentUV > 0.01 )\n"
+	"    {\n"
+	"        // Preserve the decaying old weapon silhouette in screen space.\n"
+	"        historyValid = true;\n"
+	"    }\n"
+	"    else\n"
+	"    {\n"
+	"        float range = max( 0.00001, uDepthFar - uDepthNear );\n"
+	"        float currentNdcDepth =\n"
+	"            (( currentDepth - uDepthNear ) / range ) * 2.0 - 1.0;\n"
+	"\n"
+	"        vec4 currentClip = vec4(\n"
+	"            v_uv * 2.0 - 1.0, currentNdcDepth, 1.0 );\n"
+	"        vec4 worldPosition = uInverseCurrentVP * currentClip;\n"
+	"\n"
+	"        if( abs( worldPosition.w ) > 0.00001 )\n"
+	"        {\n"
+	"            worldPosition /= worldPosition.w;\n"
+	"            vec4 previousClip = uPreviousVP * worldPosition;\n"
+	"\n"
+	"            if( previousClip.w > 0.00001 )\n"
+	"            {\n"
+	"                previousUV =\n"
+	"                    previousClip.xy / previousClip.w * 0.5 + 0.5;\n"
+	"\n"
+	"                float previousNdcDepth =\n"
+	"                    previousClip.z / previousClip.w;\n"
+	"                float expectedDepth =\n"
+	"                    ( previousNdcDepth * 0.5 + 0.5 ) * range + uDepthNear;\n"
+	"\n"
+	"                bool insideImage =\n"
+	"                    previousUV.x >= 0.0 && previousUV.x <= 1.0 &&\n"
+	"                    previousUV.y >= 0.0 && previousUV.y <= 1.0;\n"
+	"\n"
+	"                if( insideImage && expectedDepth >= 0.0 && expectedDepth <= 1.0 )\n"
+	"                {\n"
+	"                    float previousDepth =\n"
+	"                        texture2D( uPreviousDepth, previousUV ).r;\n"
+	"\n"
+	"                    bool previousWasViewmodel =\n"
+	"                        texture2D( uPreviousVM, previousUV ).r > 0.01;\n"
+	"\n"
+	"                    float tolerance =\n"
+	"                        uDepthTolerance * max( 1.0, abs( expectedDepth ));\n"
+	"\n"
+	"                    historyValid = !previousWasViewmodel &&\n"
+	"                        abs( previousDepth - expectedDepth ) <= tolerance;\n"
+	"                }\n"
+	"            }\n"
+	"        }\n"
+	"    }\n"
+	"\n"
+	"    vec4 previousColor = currentColor;\n"
+	"    if( historyValid )\n"
+	"        previousColor = texture2D( uHistory, previousUV );\n"
+	"\n"
+	"    gl_FragColor = mix( currentColor, previousColor, uStrength );\n"
+	"}\n";
+
+static GLuint GL_CompileTemporalShader( GLenum type, const char *source )
+{
+	GLuint shader = pglCreateShaderObjectARB( type );
+	if( !shader )
+		return 0;
+
+	const GLcharARB *shaderSource = (const GLcharARB *)source;
+	pglShaderSourceARB( shader, 1, &shaderSource, NULL );
+	pglCompileShaderARB( shader );
+
+	GLint compiled = 0;
+	pglGetObjectParameterivARB(
+		shader, GL_OBJECT_COMPILE_STATUS_ARB, &compiled );
+
+	if( !compiled )
+	{
+		GLint logLength = 0;
+		pglGetObjectParameterivARB(
+			shader, GL_OBJECT_INFO_LOG_LENGTH_ARB, &logLength );
+
+		if( logLength > 1 )
+		{
+			char log[2048] = { 0 };
+			GLsizei written = 0;
+			pglGetInfoLogARB(
+				shader, sizeof( log ) - 1, &written, (GLcharARB *)log );
+			gEngfuncs.Con_Printf(
+				S_WARN "Temporal reprojection shader compile error:\n%s\n", log );
+		}
+
+		pglDeleteObjectARB( shader );
+		return 0;
+	}
+
+	return shader;
+}
+
+static void GL_FreeTemporalProgram( void )
+{
+	if( s_temporalProgram && GL_Support( GL_SHADER_OBJECTS_EXT ))
+		pglDeleteObjectARB( s_temporalProgram );
+
+	s_temporalProgram = 0;
+	s_temporalLocCurrent = -1;
+	s_temporalLocHistory = -1;
+	s_temporalLocCurrentDepth = -1;
+	s_temporalLocPreviousDepth = -1;
+	s_temporalLocInverseCurrent = -1;
+	s_temporalLocPreviousVP = -1;
+	s_temporalLocStrength = -1;
+	s_temporalLocCurrentVM = -1;
+	s_temporalLocPreviousVM = -1;
+	s_temporalLocDepthNear = -1;
+	s_temporalLocDepthFar = -1;
+	s_temporalLocDepthTolerance = -1;
+}
+
+static qboolean GL_EnsureTemporalProgram( void )
+{
+	if( s_temporalProgram )
+		return true;
+
+	if( !GL_Support( GL_SHADER_OBJECTS_EXT ) ||
+		!GL_Support( GL_SHADER_GLSL100_EXT ) ||
+		glConfig.max_teximage_units < 6 )
+		return false;
+
+	GLuint vertexShader =
+		GL_CompileTemporalShader( GL_VERTEX_SHADER_ARB, s_temporalVertexShader );
+	if( !vertexShader )
+		return false;
+
+	GLuint fragmentShader =
+		GL_CompileTemporalShader( GL_FRAGMENT_SHADER_ARB, s_temporalFragmentShader );
+	if( !fragmentShader )
+	{
+		pglDeleteObjectARB( vertexShader );
+		return false;
+	}
+
+	GLuint program = pglCreateProgramObjectARB();
+	if( !program )
+	{
+		pglDeleteObjectARB( vertexShader );
+		pglDeleteObjectARB( fragmentShader );
+		return false;
+	}
+
+	pglAttachObjectARB( program, vertexShader );
+	pglAttachObjectARB( program, fragmentShader );
+	pglLinkProgramARB( program );
+
+	pglDeleteObjectARB( vertexShader );
+	pglDeleteObjectARB( fragmentShader );
+
+	GLint linked = 0;
+	pglGetObjectParameterivARB(
+		program, GL_OBJECT_LINK_STATUS_ARB, &linked );
+
+	if( !linked )
+	{
+		GLint logLength = 0;
+		pglGetObjectParameterivARB(
+			program, GL_OBJECT_INFO_LOG_LENGTH_ARB, &logLength );
+
+		if( logLength > 1 )
+		{
+			char log[2048] = { 0 };
+			GLsizei written = 0;
+			pglGetInfoLogARB(
+				program, sizeof( log ) - 1, &written, (GLcharARB *)log );
+			gEngfuncs.Con_Printf(
+				S_WARN "Temporal reprojection program link error:\n%s\n", log );
+		}
+
+		pglDeleteObjectARB( program );
+		return false;
+	}
+
+	s_temporalProgram = program;
+
+	s_temporalLocCurrent =
+		pglGetUniformLocationARB( program, "uCurrent" );
+	s_temporalLocHistory =
+		pglGetUniformLocationARB( program, "uHistory" );
+	s_temporalLocCurrentDepth =
+		pglGetUniformLocationARB( program, "uCurrentDepth" );
+	s_temporalLocPreviousDepth =
+		pglGetUniformLocationARB( program, "uPreviousDepth" );
+	s_temporalLocInverseCurrent =
+		pglGetUniformLocationARB( program, "uInverseCurrentVP" );
+	s_temporalLocPreviousVP =
+		pglGetUniformLocationARB( program, "uPreviousVP" );
+	s_temporalLocStrength =
+		pglGetUniformLocationARB( program, "uStrength" );
+	s_temporalLocCurrentVM =
+		pglGetUniformLocationARB( program, "uCurrentVM" );
+	s_temporalLocPreviousVM =
+		pglGetUniformLocationARB( program, "uPreviousVM" );
+	s_temporalLocDepthNear =
+		pglGetUniformLocationARB( program, "uDepthNear" );
+	s_temporalLocDepthFar =
+		pglGetUniformLocationARB( program, "uDepthFar" );
+	s_temporalLocDepthTolerance =
+		pglGetUniformLocationARB( program, "uDepthTolerance" );
+
+	if( s_temporalLocCurrent < 0 || s_temporalLocHistory < 0 ||
+		s_temporalLocCurrentDepth < 0 || s_temporalLocPreviousDepth < 0 ||
+		s_temporalLocInverseCurrent < 0 || s_temporalLocPreviousVP < 0 ||
+		s_temporalLocStrength < 0 || s_temporalLocCurrentVM < 0 ||
+		s_temporalLocPreviousVM < 0 || s_temporalLocDepthNear < 0 ||
+		s_temporalLocDepthFar < 0 || s_temporalLocDepthTolerance < 0 )
+	{
+		GL_FreeTemporalProgram();
+		return false;
+	}
+
+	return true;
+}
+
+qboolean GL_BeginTemporalViewModelMask( void )
+{
+#if XASH_GLES
+	return false;
+#else
+	if( r_temporal_feedback.value <= 0.0001f || !GL_RenderTargetsActive() ||
+		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_DRAW_OVERVIEW ) ||
+		!glState.stencilEnabled || glConfig.stencil_bits < 1 ||
+		!tr.targets.scene.fbo || !tr.targets.scene.depth ||
+		tr.targets.msaa.fbo || !tr.targets.viewmodel_mask.fbo )
+		return false;
+
+	// The scene's packed depth/stencil buffer is shared by the mask FBO.
+	// Mark only bit zero; the shadow overlay has already completed.
+	GL_BindSceneTarget();
+	pglPushAttrib( GL_ENABLE_BIT | GL_STENCIL_BUFFER_BIT );
+	pglEnable( GL_STENCIL_TEST );
+	pglStencilMask( TEMPORAL_VIEWMODEL_STENCIL_BIT );
+	pglPushAttrib( GL_SCISSOR_BIT );
+	pglDisable( GL_SCISSOR_TEST );
+	pglClearStencil( 0 );
+	pglClear( GL_STENCIL_BUFFER_BIT );
+	pglPopAttrib();
+	pglStencilFunc( GL_ALWAYS, 1, TEMPORAL_VIEWMODEL_STENCIL_BIT );
+	pglStencilOp( GL_KEEP, GL_KEEP, GL_REPLACE );
+	return true;
+#endif
+}
+
+
+void GL_EndTemporalViewModelMask( qboolean active )
+{
+#if !XASH_GLES
+	if( active )
+		pglPopAttrib();
+#else
+	(void)active;
+#endif
+}
+
+
+static qboolean GL_CaptureTemporalViewModelMask( void )
+{
+#if XASH_GLES
+	return false;
+#else
+	gl_rendertarget_t *scene = &tr.targets.scene;
+	gl_rendertarget_t *mask = &tr.targets.viewmodel_mask;
+
+	if( !scene->depth || !mask->fbo || !mask->texnum ||
+		!tr.targets.viewmodel_mask_history.fbo )
+		return false;
+
+	/* TEMPORAL_MASK_INTERNAL_DIAGNOSTIC_V6 */
+	GL_TemporalDebugDrainErrors( "mask capture entry", 1u << 14 );
+	// The viewmodel was marked into the scene stencil buffer during its
+	// original draw. Render that bit into a texture with no model redraw.
+	GL_CleanupAllTextureUnits();
+	GL_TemporalDebugDrainErrors( "mask after initial texture cleanup", 1u << 14 );
+	GL_SelectTexture( XASH_TEXTURE0 );
+	GL_TemporalDebugDrainErrors( "mask after selecting texture unit zero", 1u << 14 );
+	pglBindFramebuffer( GL_FRAMEBUFFER, mask->fbo );
+	GL_TemporalDebugDrainErrors( "mask after binding mask framebuffer", 1u << 14 );
+
+	GLint oldMatrixMode = GL_MODELVIEW;
+	pglGetIntegerv( GL_MATRIX_MODE, &oldMatrixMode );
+	pglPushAttrib( GL_ALL_ATTRIB_BITS );
+	GL_TemporalDebugDrainErrors( "mask after pushing attributes", 1u << 14 );
+	pglViewport( 0, 0, mask->width, mask->height );
+
+	pglMatrixMode( GL_PROJECTION );
+	pglPushMatrix();
+	pglLoadIdentity();
+	pglMatrixMode( GL_MODELVIEW );
+	pglPushMatrix();
+	pglLoadIdentity();
+	GL_TemporalDebugDrainErrors( "mask after matrix setup", 1u << 14 );
+
+	pglDisable( GL_SCISSOR_TEST );
+	pglDisable( GL_DEPTH_TEST );
+	pglDepthMask( GL_FALSE );
+	pglDisable( GL_BLEND );
+	pglDisable( GL_ALPHA_TEST );
+	pglDisable( GL_FOG );
+	pglDisable( GL_CULL_FACE );
+	pglColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+	pglClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+	pglClear( GL_COLOR_BUFFER_BIT );
+	GL_TemporalDebugDrainErrors( "mask after color clear", 1u << 14 );
+	pglDisable( GL_STENCIL_TEST );
+	GL_TemporalDebugDrainErrors( "mask before history accumulation", 1u << 14 );
+
+		/* TEMPORAL_MASK_PROGRAM_ORDER_TEST_V8_1: keep fixed-function history quad out of any scene shader program. */
+	pglUseProgramObjectARB( 0 );
+
+	// Keep this texture as the current frame's viewmodel coverage only.
+	// The previous frame's mask lives in viewmodel_mask_history. Accumulating
+	// old coverage here would misclassify old weapon positions as current
+	// viewmodel pixels in the reprojection shader.
+
+	pglEnable( GL_STENCIL_TEST );
+	pglStencilMask( 0 );
+	pglStencilFunc( GL_EQUAL, 1, TEMPORAL_VIEWMODEL_STENCIL_BIT );
+	pglStencilOp( GL_KEEP, GL_KEEP, GL_KEEP );
+	GL_TemporalDebugDrainErrors( "mask after stencil test setup", 1u << 14 );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	pglBegin( GL_QUADS );
+		pglVertex2f( -1.0f, -1.0f );
+		pglVertex2f(  1.0f, -1.0f );
+		pglVertex2f(  1.0f,  1.0f );
+		pglVertex2f( -1.0f,  1.0f );
+	pglEnd();
+	GL_TemporalDebugDrainErrors( "mask after stencil extraction quad", 1u << 14 );
+
+	// One-shot readback: determine whether the stencil extraction actually
+	// produced viewmodel coverage before changing reprojection behavior.
+	static qboolean temporalMaskCoverageReported = false;
+	if( !temporalMaskCoverageReported &&
+		r_temporal_feedback.value > 0.0001f )
+	{
+		size_t pixelCount = (size_t)mask->width * (size_t)mask->height;
+		byte *pixels = (byte *)malloc( pixelCount * 4 );
+		if( pixels )
+		{
+			unsigned int coveredPixels = 0;
+			pglReadPixels(
+				0, 0, mask->width, mask->height,
+				GL_RGBA, GL_UNSIGNED_BYTE, pixels );
+			GLenum readError = pglGetError();
+			if( readError == GL_NO_ERROR )
+			{
+				for( size_t i = 0; i < pixelCount; i++ )
+				{
+					if( pixels[i * 4] > 127 )
+						coveredPixels++;
+				}
+				gEngfuncs.Con_Printf(
+					S_WARN "Temporal mask readback: %u/%zu pixels covered (%.3f%%)\n",
+					coveredPixels, pixelCount,
+					pixelCount ? (100.0 * coveredPixels / pixelCount) : 0.0 );
+				temporalMaskCoverageReported = true;
+			}
+			else
+			{
+				gEngfuncs.Con_Printf(
+					S_WARN "Temporal mask readback failed: GL error 0x%x\n",
+					(unsigned int)readError );
+			}
+			free( pixels );
+		}
+		else
+		{
+			gEngfuncs.Con_Printf(
+				S_WARN "Temporal mask readback failed: couldn't allocate %zu bytes\n",
+				pixelCount * 4 );
+		}
+	}
+
+	pglMatrixMode( GL_MODELVIEW );
+	pglPopMatrix();
+	pglMatrixMode( GL_PROJECTION );
+	pglPopMatrix();
+	pglPopAttrib();
+	pglMatrixMode( oldMatrixMode );
+	GL_TemporalDebugDrainErrors( "mask after matrix and attribute restoration", 1u << 14 );
+	// GL_Bind updated the renderer's texture cache inside the pushed state;
+	// reconcile it after attrib restoration before normal rendering resumes.
+	GL_CleanupAllTextureUnits();
+	GL_TemporalDebugDrainErrors( "mask after final texture cleanup", 1u << 14 );
+	GL_SelectTexture( XASH_TEXTURE0 );
+
+	// Return to the scene target before the color resolve. The shared stencil
+	// attachment remains untouched by this extraction pass.
+	pglBindFramebuffer( GL_FRAMEBUFFER, scene->fbo );
+	GL_TemporalDebugDrainErrors( "mask after restoring scene framebuffer", 1u << 14 );
+	return true;
+#endif
+}
+
+
+qboolean GL_CaptureTemporalDepth( void )
+{
+	gl_rendertarget_t *scene = &tr.targets.scene;
+
+	// Reset first so a failed or skipped capture can never reuse last frame's depth.
+	tr.targets.temporal_depth_valid = false;
+
+	if( r_temporal_feedback.value <= 0.0001f ||
+		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_DRAW_OVERVIEW | RF_ONLY_CLIENTDRAW ))
+		return false;
+
+	// Depth copying from a multisampled target is not used by this pass.
+	if( !scene->fbo || tr.targets.msaa.fbo ||
+		!tr.targets.depth_current ||
+		!glState.sceneTargetDrawn ||
+		scene->width != tr.targets.depth_width ||
+		scene->height != tr.targets.depth_height )
+		return false;
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, scene->fbo );
+
+	GL_SelectTexture( XASH_TEXTURE0 );
+	pglBindTexture( GL_TEXTURE_2D, tr.targets.depth_current );
+
+	pglCopyTexSubImage2D(
+		GL_TEXTURE_2D, 0, 0, 0, 0, 0,
+		scene->width, scene->height );
+
+	// The raw texture binding is not an engine texture-pool index.
+	glState.currentTextures[glState.activeTMU] = 0;
+	tr.targets.temporal_depth_valid = true;
+	GL_TemporalDebugDrainErrors( "pre-viewmodel world depth capture", 1u << 1 );
+
+	return true;
+}
+
+/* TEMPORAL_GL_ERROR_STAGES_V5: temporary GL error-queue probes. */
+static void GL_TemporalDebugDrainErrors( const char *stage, unsigned int stageBit )
+{
+        static unsigned int reportedStages;
+        GLenum error;
+        GLenum firstError = GL_NO_ERROR;
+        int drained = 0;
+
+        while( drained < 32 && ( error = pglGetError() ) != GL_NO_ERROR )
+        {
+                if( firstError == GL_NO_ERROR )
+                        firstError = error;
+                drained++;
+        }
+
+        if( firstError != GL_NO_ERROR && !( reportedStages & stageBit ))
+        {
+                reportedStages |= stageBit;
+                gEngfuncs.Con_Printf(
+                        S_WARN "Temporal GL probe [%s]: %s (0x%x), drained=%d\n",
+                        stage, GL_ErrorString( firstError ), (unsigned int)firstError, drained );
+        }
+}
+
+static void GL_DrawTemporalReprojection(
+	int width, int height, float strength )
+{
+	const gl_rendertarget_t *source = &tr.targets.feedback_source;
+	const gl_rendertarget_t *history = &tr.targets.history;
+
+	matrix4x4 inverseCurrent;
+	GLfloat inverseCurrentArray[16];
+	GLfloat previousArray[16];
+
+	Matrix4x4_Invert_Full(
+		inverseCurrent, RI.worldviewProjectionMatrix );
+	Matrix4x4_ToArrayFloatGL( inverseCurrent, inverseCurrentArray );
+	Matrix4x4_ToArrayFloatGL(
+		tr.targets.previous_view_projection, previousArray );
+
+	GLint oldCull = glState.faceCull;
+
+	pglViewport( 0, 0, width, height );
+	pglDisable( GL_SCISSOR_TEST );
+	pglDisable( GL_DEPTH_TEST );
+	pglDisable( GL_STENCIL_TEST );
+	pglDisable( GL_BLEND );
+	pglDisable( GL_ALPHA_TEST );
+	pglDisable( GL_FOG );
+	pglDepthMask( GL_FALSE );
+	pglColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+	GL_Cull( GL_NONE );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+
+	GL_CleanupAllTextureUnits();
+
+	GL_Bind( XASH_TEXTURE0, source->texnum );
+	GL_Bind( XASH_TEXTURE0 + 1, history->texnum );
+
+	GL_SelectTexture( XASH_TEXTURE0 + 2 );
+	pglEnable( GL_TEXTURE_2D );
+	pglBindTexture( GL_TEXTURE_2D, tr.targets.depth_current );
+	glState.currentTextures[glState.activeTMU] = 0;
+	glState.currentTextureTargets[glState.activeTMU] = GL_TEXTURE_2D;
+
+	GL_SelectTexture( XASH_TEXTURE0 + 3 );
+	pglEnable( GL_TEXTURE_2D );
+	pglBindTexture( GL_TEXTURE_2D, tr.targets.depth_history );
+	glState.currentTextures[glState.activeTMU] = 0;
+	glState.currentTextureTargets[glState.activeTMU] = GL_TEXTURE_2D;
+
+	GL_Bind( XASH_TEXTURE0 + 4, tr.targets.viewmodel_mask.texnum );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+	GL_Bind( XASH_TEXTURE0 + 5, tr.targets.viewmodel_mask_history.texnum );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+
+	/* TEMPORAL_PROGRAM_BIND_DIAGNOSTIC_V2: one-shot binding/link probe */
+	static qboolean temporalProgramBindDiagnosticPrinted = false;
+	if( !temporalProgramBindDiagnosticPrinted )
+	{
+		GLenum temporalPreError = pglGetError();
+		GLint temporalLinkedBefore = 0;
+		GLint temporalCurrentBefore = 0;
+		pglGetObjectParameterivARB( s_temporalProgram, GL_OBJECT_LINK_STATUS_ARB, &temporalLinkedBefore );
+		pglGetIntegerv( 0x8B8D, &temporalCurrentBefore ); /* GL_CURRENT_PROGRAM */
+		GLenum temporalQueryError = pglGetError();
+		gEngfuncs.Con_Printf( S_WARN "Temporal bind diag BEFORE: handle=%u linked=%d current=%d preError=0x%x queryError=0x%x\n",
+			(unsigned int)s_temporalProgram, temporalLinkedBefore, temporalCurrentBefore,
+			(unsigned int)temporalPreError, (unsigned int)temporalQueryError );
+	}
+	pglUseProgramObjectARB( s_temporalProgram );
+	if( !temporalProgramBindDiagnosticPrinted )
+	{
+		GLint temporalLinkedAfter = 0;
+		GLint temporalCurrentAfter = 0;
+		pglGetIntegerv( 0x8B8D, &temporalCurrentAfter ); /* GL_CURRENT_PROGRAM */
+		pglGetObjectParameterivARB( s_temporalProgram, GL_OBJECT_LINK_STATUS_ARB, &temporalLinkedAfter );
+		GLenum temporalBindError = pglGetError();
+		gEngfuncs.Con_Printf( S_WARN "Temporal bind diag AFTER: handle=%u linked=%d current=%d bindError=0x%x\n",
+			(unsigned int)s_temporalProgram, temporalLinkedAfter, temporalCurrentAfter,
+			(unsigned int)temporalBindError );
+	}
+
+	pglUniform1iARB( s_temporalLocCurrent, 0 );
+	if( !temporalProgramBindDiagnosticPrinted )
+	{
+		GLenum temporalFirstUniformError = pglGetError();
+		gEngfuncs.Con_Printf( S_WARN "Temporal bind diag FIRST uniform: location=%d error=0x%x\n",
+			s_temporalLocCurrent, (unsigned int)temporalFirstUniformError );
+		temporalProgramBindDiagnosticPrinted = true;
+	}
+	pglUniform1iARB( s_temporalLocHistory, 1 );
+	pglUniform1iARB( s_temporalLocCurrentDepth, 2 );
+	pglUniform1iARB( s_temporalLocPreviousDepth, 3 );
+	pglUniform1iARB( s_temporalLocCurrentVM, 4 );
+	pglUniform1iARB( s_temporalLocPreviousVM, 5 );
+	GL_TemporalDebugDrainErrors( "sampler uniform uploads", 1u << 7 );
+
+	pglUniformMatrix4fvARB(
+		s_temporalLocInverseCurrent, 1, GL_FALSE, inverseCurrentArray );
+	pglUniformMatrix4fvARB(
+		s_temporalLocPreviousVP, 1, GL_FALSE, previousArray );
+		GL_TemporalDebugDrainErrors( "matrix uniform uploads", 1u << 8 );
+
+	pglUniform1fARB( s_temporalLocStrength, strength );
+	pglUniform1fARB( s_temporalLocDepthNear, gldepthmin );
+	pglUniform1fARB( s_temporalLocDepthFar, gldepthmax );
+	pglUniform1fARB( s_temporalLocDepthTolerance, 0.015f );
+	GL_TemporalDebugDrainErrors( "scalar uniform uploads", 1u << 9 );
+
+	pglBegin( GL_QUADS );
+		pglTexCoord2f( 0.0f, 1.0f ); pglVertex2f( -1.0f,  1.0f );
+		pglTexCoord2f( 1.0f, 1.0f ); pglVertex2f(  1.0f,  1.0f );
+		pglTexCoord2f( 1.0f, 0.0f ); pglVertex2f(  1.0f, -1.0f );
+		pglTexCoord2f( 0.0f, 0.0f ); pglVertex2f( -1.0f, -1.0f );
+	pglEnd();
+	GL_TemporalDebugDrainErrors( "fullscreen draw", 1u << 10 );
+		pglUseProgramObjectARB( 0 );
+	GL_CleanupAllTextureUnits();
+	GL_SelectTexture( XASH_TEXTURE0 );
+
+	pglDepthMask( GL_TRUE );
+	pglEnable( GL_DEPTH_TEST );
+	pglDisable( GL_BLEND );
+	pglDisable( GL_ALPHA_TEST );
+	GL_Cull( oldCull );
+	GL_TemporalDebugDrainErrors( "draw cleanup", 1u << 11 );
+}
+
 
 /*
 ================
@@ -348,6 +1241,97 @@ void GL_BindWindowTarget( void )
 	pglBindFramebuffer( GL_FRAMEBUFFER, 0 );
 }
 
+
+static void GL_ApplyTemporalFeedbackPass( void )
+{
+	const gl_rendertarget_t *screen = &tr.targets.screen;
+	gl_rendertarget_t *history = &tr.targets.history;
+	gl_rendertarget_t *source = &tr.targets.feedback_source;
+	float strength = bound( 0.0f, r_temporal_feedback.value, 0.80f );
+
+	if( !screen->fbo || !history->fbo || !history->texnum ||
+			!source->fbo || !source->texnum ||
+			!tr.targets.viewmodel_mask.fbo || !tr.targets.viewmodel_mask.texnum ||
+			!tr.targets.viewmodel_mask_history.fbo || !tr.targets.viewmodel_mask_history.texnum ||
+			!tr.targets.depth_current || !tr.targets.depth_history ||
+		strength <= 0.0001f || tr.targets.history_failed )
+		return;
+
+	if( !GL_EnsureTemporalProgram() )
+	{
+		tr.targets.history_failed = true;
+		gEngfuncs.Con_Printf(
+			S_WARN "Temporal reprojection: shader initialization failed\n" );
+		return;
+	}
+
+	GL_TemporalDebugDrainErrors( "shader initialization", 1u << 5 );
+	// Snapshot the current composed image before writing the new result.
+	GL_BlitTarget(
+		screen, source->fbo, 0, 0,
+		screen->width, screen->height, GL_NEAREST );
+		GL_TemporalDebugDrainErrors( "source snapshot blit", 1u << 6 );
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+
+	// First valid frame establishes matching color, depth and matrices.
+	if( !tr.targets.history_valid ||
+		!tr.targets.previous_view_projection_valid )
+	{
+		GL_BlitTarget(
+			source, history->fbo, 0, 0,
+			screen->width, screen->height, GL_NEAREST );
+
+		Matrix4x4_Copy(
+			tr.targets.previous_view_projection,
+			RI.worldviewProjectionMatrix );
+
+		tr.targets.previous_view_projection_valid = true;
+		tr.targets.history_valid = true;
+
+		GL_BlitTarget(
+			&tr.targets.viewmodel_mask,
+			tr.targets.viewmodel_mask_history.fbo, 0, 0,
+			tr.targets.viewmodel_mask.width,
+			tr.targets.viewmodel_mask.height, GL_NEAREST );
+
+		GLuint temporary = tr.targets.depth_history;
+		tr.targets.depth_history = tr.targets.depth_current;
+		tr.targets.depth_current = temporary;
+
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+		return;
+	}
+
+	GL_DrawTemporalReprojection(
+		screen->width, screen->height, strength );
+	GL_TemporalDebugDrainErrors( "reprojection draw return", 1u << 12 );
+
+	// Store the newly composited color and corresponding depth history.
+	GL_BlitTarget(
+		screen, history->fbo, 0, 0,
+		screen->width, screen->height, GL_NEAREST );
+
+	GL_BlitTarget(
+		&tr.targets.viewmodel_mask,
+		tr.targets.viewmodel_mask_history.fbo, 0, 0,
+		tr.targets.viewmodel_mask.width,
+		tr.targets.viewmodel_mask.height, GL_NEAREST );
+
+	Matrix4x4_Copy(
+		tr.targets.previous_view_projection,
+		RI.worldviewProjectionMatrix );
+
+	tr.targets.previous_view_projection_valid = true;
+
+	GLuint temporary = tr.targets.depth_history;
+	tr.targets.depth_history = tr.targets.depth_current;
+	tr.targets.depth_current = temporary;
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	GL_TemporalDebugDrainErrors( "history update and final framebuffer bind", 1u << 13 );
+}
+
 /*
 ================
 GL_BindScreenTarget
@@ -377,12 +1361,85 @@ void GL_BindScreenTarget( void )
 		else
 		{
 			pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
-			GL_DrawTargetQuad( &tr.targets.scene, 0, 0, screen->width, screen->height, filter );
+			GL_DrawTargetQuad( &tr.targets.scene, 0, 0, screen->width, screen->height, filter, 1.0f );
 		}
 
 		glState.sceneTargetDrawn = false;
+
 	}
 
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+}
+
+/*
+================
+GL_ApplyTemporalFeedback
+
+Resolve the finished scene and apply temporal history once
+after all 3D elements, including the first-person viewmodel.
+================
+*/
+void GL_ApplyTemporalFeedback( void )
+{
+	const gl_rendertarget_t *screen = &tr.targets.screen;
+	gl_rendertarget_t *history = &tr.targets.history;
+	float strength = bound( 0.0f, r_temporal_feedback.value, 0.95f );
+
+	if( !GL_RenderTargetsActive() ||
+		tr.targets.history_failed ||
+		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW | RF_DRAW_OVERVIEW ))
+		return;
+
+	// Resolve the complete 3D image first. R_RenderFrame calls this only after
+	// R_RenderScene has drawn the world, entities, water and first-person weapon.
+	GL_BindScreenTarget();
+
+	if( strength <= 0.0001f || !history->fbo || !history->texnum )
+		return;
+
+	// Seed history with the first complete frame. There is no valid previous
+	// image yet, so the first frame must remain unchanged.
+	if( !tr.targets.history_valid )
+	{
+		GL_BlitTarget(
+			screen, history->fbo, 0, 0,
+			screen->width, screen->height, GL_NEAREST );
+		tr.targets.history_valid = true;
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+		return;
+	}
+
+	// Screen-space temporal feedback blends the previous completed frame over the
+	// current one at unchanged screen UVs.
+	// No depth reconstruction, camera reprojection, entity classification,
+	// or viewmodel stencil mask is involved.
+	GLint oldCull = glState.faceCull;
+
+	pglDisable( GL_SCISSOR_TEST );
+	pglDisable( GL_STENCIL_TEST );
+	if( GL_Support( GL_SHADER_OBJECTS_EXT ))
+		pglUseProgramObjectARB( 0 );
+
+	GL_DrawTargetQuad(
+		history, 0, 0,
+		screen->width, screen->height,
+		gl_fbo_nearest.value ? GL_NEAREST : GL_LINEAR,
+		strength );
+
+	// GL_DrawTargetQuad uses a fullscreen fixed-function pass. Restore the
+	// normal 3D defaults before the engine continues into its 2D interface.
+	GL_Cull( oldCull );
+	pglEnable( GL_DEPTH_TEST );
+	pglDepthMask( GL_TRUE );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	GL_CleanupAllTextureUnits();
+	GL_SelectTexture( XASH_TEXTURE0 );
+
+	// Save the newly composited frame, so the effect feeds back recursively
+	// just like UpdateBlur() copying BackBuffer() after RenderWorld2().
+	GL_BlitTarget(
+		screen, history->fbo, 0, 0,
+		screen->width, screen->height, GL_NEAREST );
 	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
 }
 
@@ -408,7 +1465,7 @@ void GL_PresentScreenTarget( void )
 	else
 	{
 		pglBindFramebuffer( GL_FRAMEBUFFER, 0 );
-		GL_DrawTargetQuad( screen, tr.offset_x, tr.offset_y, screen->width, screen->height, GL_NEAREST );
+		GL_DrawTargetQuad( screen, tr.offset_x, tr.offset_y, screen->width, screen->height, GL_NEAREST, 1.0f );
 	}
 }
 
