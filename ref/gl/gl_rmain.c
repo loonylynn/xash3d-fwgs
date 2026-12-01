@@ -993,16 +993,6 @@ static void R_DrawEntitiesOnList( void )
 
 	GL_CheckForErrors();
 
-	pglDisable( GL_BLEND );	// Trinity Render issues
-
-	if( !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ))
-		R_DrawViewModel();
-
-	// All studio models, including the viewmodel, have completed their
-	// normal visibility checks. Refresh only this frame's visible cache set.
-	R_StudioAmbientUpdate();
-	gEngfuncs.CL_ExtraUpdate();
-
 	GL_CheckForErrors();
 }
 
@@ -1052,6 +1042,21 @@ void R_RenderScene( void )
 	R_DrawEntitiesOnList();
 
 	R_DrawWaterSurfaces();
+
+	// Match Source's main-view ordering: finish world/water rendering first,
+	// capture world depth without the first-person weapon, then draw the
+	// viewmodel into the final color image with its own depth/stencil handling.
+	if( !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ))
+	{
+		GL_CaptureTemporalDepth();
+		R_DrawViewModel();
+	}
+
+	// All studio models, including the viewmodel, have completed their
+	// normal visibility checks. Refresh only this frame's visible cache set.
+	R_StudioAmbientUpdate();
+	gEngfuncs.CL_ExtraUpdate();
+	GL_CheckForErrors();
 }
 
 void R_GammaChanged( qboolean do_reset_gamma )
