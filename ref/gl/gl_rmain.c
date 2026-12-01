@@ -1049,6 +1049,9 @@ void R_RenderScene( void )
 	if( !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ))
 	{
 		GL_CaptureTemporalDepth();
+
+		// Preserve the pre-viewmodel blend state from the original draw order.
+		pglDisable( GL_BLEND );	// Trinity Render issues
 		R_DrawViewModel();
 	}
 
