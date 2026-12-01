@@ -1041,14 +1041,11 @@ void R_RenderScene( void )
 
 	R_DrawWaterSurfaces();
 
-	// Match Source's main-view ordering: finish world/water rendering first,
-	// capture world depth without the first-person weapon, then draw the
-	// viewmodel into the final color image with its own depth/stencil handling.
+	// Draw the viewmodel into the completed 3D image. The screen-space
+	// Temporal feedback is applied after R_RenderScene returns, so it naturally
+	// includes the weapon together with the world and all visible entities.
 	if( !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ))
 	{
-		GL_CaptureTemporalDepth();
-
-		// Preserve the pre-viewmodel blend state from the original draw order.
 		pglDisable( GL_BLEND );	// Trinity Render issues
 		R_DrawViewModel();
 	}

@@ -325,29 +325,20 @@ static qboolean GL_EnsureTemporalViewModelMask( int width, int height )
 
 static void GL_EnsureTemporalHistory( int width, int height )
 {
-	if( r_temporal_feedback.value <= 0.0001f || tr.targets.history_failed )
+	if( width <= 0 || height <= 0 || tr.targets.history_failed )
 		return;
 
 	if( tr.targets.history.fbo &&
-		tr.targets.feedback_source.fbo &&
 		tr.targets.history.width == width &&
-		tr.targets.history.height == height &&
-		tr.targets.feedback_source.width == width &&
-		tr.targets.feedback_source.height == height )
-	{
-		if( !GL_EnsureTemporalDepth(
-				tr.targets.scene.width, tr.targets.scene.height ) ||
-			!GL_EnsureTemporalViewModelMask(
-				tr.targets.scene.width, tr.targets.scene.height ))
-			tr.targets.history_failed = true;
+		tr.targets.history.height == height )
 		return;
-	}
 
+	// Temporal feedback needs only a previous completed colour frame. It does
+	// not require depth reprojection, a viewmodel mask, or a second source copy.
 	GL_FreeRenderTarget( &tr.targets.history );
 	GL_FreeRenderTarget( &tr.targets.feedback_source );
 
 	tr.targets.history_valid = false;
-	tr.targets.previous_view_projection_valid = false;
 
 	if( !GL_CreateRenderTarget(
 			&tr.targets.history,
@@ -356,27 +347,9 @@ static void GL_EnsureTemporalHistory( int width, int height )
 	{
 		tr.targets.history_failed = true;
 		gEngfuncs.Con_Printf(
-			S_WARN "Temporal reprojection: couldn't create history target\n" );
+			S_ERROR "Screen-space feedback: couldn't create history target\n" );
 		return;
 	}
-
-	if( !GL_CreateRenderTarget(
-			&tr.targets.feedback_source,
-			"*fbo_temporal_source",
-			width, height, 0, RT_COLOR_TEXTURE ) )
-	{
-		GL_FreeRenderTarget( &tr.targets.history );
-		tr.targets.history_failed = true;
-		gEngfuncs.Con_Printf(
-			S_WARN "Temporal reprojection: couldn't create source target\n" );
-		return;
-	}
-
-	if( !GL_EnsureTemporalDepth(
-			tr.targets.scene.width, tr.targets.scene.height ) ||
-		!GL_EnsureTemporalViewModelMask(
-			tr.targets.scene.width, tr.targets.scene.height ))
-		tr.targets.history_failed = true;
 }
 
 
@@ -467,7 +440,7 @@ void GL_CheckRenderTargets( void )
 {
 	int width, height;
 	float scale = bound( 0.1f, r_scene_scale.value, 8.0f );
-	float blurStrength = bound( 0.0f, r_temporal_feedback.value, 0.80f );
+	float blurStrength = bound( 0.0f, r_temporal_feedback.value, 0.95f );
 	qboolean blurWanted = blurStrength > 0.0001f;
 	qboolean wanted = scale != 1.0f || blurWanted;
 
@@ -1408,48 +1381,67 @@ after all 3D elements, including the first-person viewmodel.
 */
 void GL_ApplyTemporalFeedback( void )
 {
-	GL_TemporalDebugDrainErrors( "entry (prior scene rendering)", 1u << 0 );
+	const gl_rendertarget_t *screen = &tr.targets.screen;
+	gl_rendertarget_t *history = &tr.targets.history;
+	float strength = bound( 0.0f, r_temporal_feedback.value, 0.95f );
+
 	if( !GL_RenderTargetsActive() ||
 		tr.targets.history_failed ||
 		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW | RF_DRAW_OVERVIEW ))
 		return;
 
-	// Scene scaling may keep render targets active even while the effect is
-	// disabled. Resolve the scene normally, but do not capture stale stencil
-	// bits or allocate temporal history until feedback has actually started.
-	if( r_temporal_feedback.value <= 0.0001f )
-	{
-		GL_BindScreenTarget();
-		return;
-	}
-
-	// World depth was captured after world/water rendering and before the
-	// viewmodel. The mask is captured here, after the viewmodel has marked stencil.
-	if( !tr.targets.temporal_depth_valid )
-	{
-		GL_BindScreenTarget();
-		return;
-	}
-
-	qboolean temporalMaskCaptured = GL_CaptureTemporalViewModelMask();
-	GL_TemporalDebugDrainErrors( "viewmodel mask capture", 1u << 2 );
-	if( !temporalMaskCaptured )
-	{
-		GL_BindScreenTarget();
-		return;
-	}
-
+	// Resolve the complete 3D image first. R_RenderFrame calls this only after
+	// R_RenderScene has drawn the world, entities, water and first-person weapon.
 	GL_BindScreenTarget();
 
-	GL_TemporalDebugDrainErrors( "screen target resolve", 1u << 3 );
-	if( tr.targets.history.fbo && !tr.targets.history_failed )
-		{
-		GL_ApplyTemporalFeedbackPass();
-		GL_TemporalDebugDrainErrors( "complete temporal feedback pass", 1u << 4 );
+	if( strength <= 0.0001f || !history->fbo || !history->texnum )
+		return;
+
+	// Seed history with the first complete frame. There is no valid previous
+	// image yet, so the first frame must remain unchanged.
+	if( !tr.targets.history_valid )
+	{
+		GL_BlitTarget(
+			screen, history->fbo, 0, 0,
+			screen->width, screen->height, GL_NEAREST );
+		tr.targets.history_valid = true;
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+		return;
 	}
+
+	// Screen-space temporal feedback blends the previous completed frame over the
+	// current one at unchanged screen UVs.
+	// No depth reconstruction, camera reprojection, entity classification,
+	// or viewmodel stencil mask is involved.
+	GLint oldCull = glState.faceCull;
+
+	pglDisable( GL_SCISSOR_TEST );
+	pglDisable( GL_STENCIL_TEST );
+	if( GL_Support( GL_SHADER_OBJECTS_EXT ))
+		pglUseProgramObjectARB( 0 );
+
+	GL_DrawTargetQuad(
+		history, 0, 0,
+		screen->width, screen->height,
+		gl_fbo_nearest.value ? GL_NEAREST : GL_LINEAR,
+		strength );
+
+	// GL_DrawTargetQuad uses a fullscreen fixed-function pass. Restore the
+	// normal 3D defaults before the engine continues into its 2D interface.
+	GL_Cull( oldCull );
+	pglEnable( GL_DEPTH_TEST );
+	pglDepthMask( GL_TRUE );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	GL_CleanupAllTextureUnits();
+	GL_SelectTexture( XASH_TEXTURE0 );
+
+	// Save the newly composited frame, so the effect feeds back recursively
+	// just like UpdateBlur() copying BackBuffer() after RenderWorld2().
+	GL_BlitTarget(
+		screen, history->fbo, 0, 0,
+		screen->width, screen->height, GL_NEAREST );
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
 }
-
-
 
 /*
 ================

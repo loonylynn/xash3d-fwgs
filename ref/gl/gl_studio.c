@@ -6445,28 +6445,24 @@ void R_DrawViewModel( void )
 
 	R_GatherPlayerLight( view );
 
-	// Clear the reserved stencil bit even on frames where the viewmodel is
-	// hidden, the player is dead, or the camera is in third person.
-	qboolean temporalViewModelMask = GL_BeginTemporalViewModelMask();
-
 	if( r_drawviewmodel->value == 0 )
-		goto done;
+		return;
 
 	if( ENGINE_GET_PARM( PARM_THIRDPERSON ))
-		goto done;
+		return;
 
 	// ignore in thirdperson, camera view or client is died
 	if( FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP ) || ENGINE_GET_PARM( PARM_LOCAL_HEALTH ) <= 0 || !CL_IsViewEntityLocalPlayer())
-		goto done;
+		return;
 
 	tr.blend = CL_FxBlend( view ) / 255.0f;
 	if( !R_ModelOpaque( view->curstate.rendermode ) && tr.blend <= 0.0f )
-		goto done; // invisible ?
+		return; // invisible ?
 
 	RI.currententity = view;
 
 	if( !RI.currententity->model )
-		goto done;
+		return;
 
 	// adjust the depth range to prevent view model from poking into walls
 	pglDepthRange( gldepthmin, gldepthmin + VIEWMODEL_DEPTH_RANGE * ( gldepthmax - gldepthmin ));
@@ -6483,11 +6479,8 @@ void R_DrawViewModel( void )
 		break;
 	}
 
-	// restore depth range and the caller's stencil state
+	// Restore the depth range used by the world render.
 	pglDepthRange( gldepthmin, gldepthmax );
-
-done:
-	GL_EndTemporalViewModelMask( temporalViewModelMask );
 }
 
 /*
