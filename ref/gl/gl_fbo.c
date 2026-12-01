@@ -979,7 +979,8 @@ static qboolean GL_CaptureTemporalViewModelMask( void )
 	// One-shot readback: determine whether the stencil extraction actually
 	// produced viewmodel coverage before changing reprojection behavior.
 	static qboolean temporalMaskCoverageReported = false;
-	if( !temporalMaskCoverageReported )
+	if( !temporalMaskCoverageReported &&
+		r_temporal_feedback.value > 0.0001f )
 	{
 		size_t pixelCount = (size_t)mask->width * (size_t)mask->height;
 		byte *pixels = (byte *)malloc( pixelCount * 4 );
@@ -1400,6 +1401,15 @@ void GL_ApplyTemporalFeedback( void )
 		tr.targets.history_failed ||
 		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW | RF_DRAW_OVERVIEW ))
 		return;
+
+	// Scene scaling may keep render targets active even while the effect is
+	// disabled. Resolve the scene normally, but do not capture stale stencil
+	// bits or allocate temporal history until feedback has actually started.
+	if( r_temporal_feedback.value <= 0.0001f )
+	{
+		GL_BindScreenTarget();
+		return;
+	}
 
 	// Capture depth and viewmodel coverage before resolving color. Always
 	// restore the screen target, even if a capture cannot be completed.
