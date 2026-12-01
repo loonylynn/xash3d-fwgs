@@ -976,6 +976,49 @@ static qboolean GL_CaptureTemporalViewModelMask( void )
 	pglEnd();
 	GL_TemporalDebugDrainErrors( "mask after stencil extraction quad", 1u << 14 );
 
+	// One-shot readback: determine whether the stencil extraction actually
+	// produced viewmodel coverage before changing reprojection behavior.
+	static qboolean temporalMaskCoverageReported = false;
+	if( !temporalMaskCoverageReported )
+	{
+		size_t pixelCount = (size_t)mask->width * (size_t)mask->height;
+		byte *pixels = (byte *)malloc( pixelCount * 4 );
+		if( pixels )
+		{
+			unsigned int coveredPixels = 0;
+			pglReadPixels(
+				0, 0, mask->width, mask->height,
+				GL_RGBA, GL_UNSIGNED_BYTE, pixels );
+			GLenum readError = pglGetError();
+			if( readError == GL_NO_ERROR )
+			{
+				for( size_t i = 0; i < pixelCount; i++ )
+				{
+					if( pixels[i * 4] > 127 )
+						coveredPixels++;
+				}
+				gEngfuncs.Con_Printf(
+					S_WARN "Temporal mask readback: %u/%zu pixels covered (%.3f%%)\n",
+					coveredPixels, pixelCount,
+					pixelCount ? (100.0 * coveredPixels / pixelCount) : 0.0 );
+				temporalMaskCoverageReported = true;
+			}
+			else
+			{
+				gEngfuncs.Con_Printf(
+					S_WARN "Temporal mask readback failed: GL error 0x%x\n",
+					(unsigned int)readError );
+			}
+			free( pixels );
+		}
+		else
+		{
+			gEngfuncs.Con_Printf(
+				S_WARN "Temporal mask readback failed: couldn't allocate %zu bytes\n",
+				pixelCount * 4 );
+		}
+	}
+
 	pglMatrixMode( GL_MODELVIEW );
 	pglPopMatrix();
 	pglMatrixMode( GL_PROJECTION );
