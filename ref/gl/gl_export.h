@@ -69,6 +69,10 @@ typedef float GLmatrix[16];
 #define GL_NICEST				0x1102
 
 #define GL_DEPTH_TEST			0x0B71
+#define GL_DEPTH_RANGE			0x0B70
+#define GL_DEPTH_FUNC			0x0B74
+#define GL_BLEND_DST			0x0BE0
+#define GL_BLEND_SRC			0x0BE1
 #define GL_DEPTH_WRITEMASK			0x0B72
 #define GL_CULL_FACE			0x0B44
 #define GL_CW				0x0900
