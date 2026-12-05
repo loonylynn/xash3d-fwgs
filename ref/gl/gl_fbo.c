@@ -38,6 +38,7 @@ static void GL_FreeTemporalResources( void );
 static void GL_FreeClassicDOFResources( void );
 static qboolean GL_EnsureClassicDOFSource( int width, int height );
 static void GL_TemporalDebugDrainErrors( const char *stage, unsigned int stageBit );
+static void GL_ClassicDOFCheckErrors( const char *stage, unsigned int stageBit );
 
 static void GL_FreeRenderTarget( gl_rendertarget_t *target )
 {
