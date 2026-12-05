@@ -495,7 +495,7 @@ void GL_CheckRenderTargets( void )
 		tr.targets.failed = false;
 
 		if( wanted && !GL_Support( GL_FRAMEBUFFER_OBJECT_EXT ))
-			gEngfuncs.Con_Printf( S_WARN "r_scene_scale requires framebuffer objects, which are not supported\n" );
+			gEngfuncs.Con_Printf( S_WARN "Offscreen rendering requires framebuffer objects, which are not supported\n" );
 	}
 
 	if( !wanted || !GL_Support( GL_FRAMEBUFFER_OBJECT_EXT ))
@@ -512,7 +512,8 @@ void GL_CheckRenderTargets( void )
 		&& tr.targets.screen.width == width && tr.targets.screen.height == height
 		&& tr.targets.msaa.samples == samples )
 	{
-	        GL_EnsureTemporalHistory( width, height );
+	        if( blurWanted )
+	        	GL_EnsureTemporalHistory( width, height );
 		if( dofWanted )
 			GL_EnsureClassicDOFSource( scene_width, scene_height );
 
@@ -546,7 +547,8 @@ void GL_CheckRenderTargets( void )
 		return;
 	}
 
-	GL_EnsureTemporalHistory( width, height );
+	if( blurWanted )
+		GL_EnsureTemporalHistory( width, height );
 	if( dofWanted )
 		GL_EnsureClassicDOFSource( scene_width, scene_height );
 	gEngfuncs.Con_Reportf( "%s: scene %dx%d (%dx MSAA), screen %dx%d\n", __func__, scene_width, scene_height, samples, width, height );
