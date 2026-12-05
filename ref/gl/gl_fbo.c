@@ -1597,26 +1597,8 @@ void GL_ApplyClassicDOF( void )
 	offsetXScale = (float)width / 640.0f;
 	offsetYScale = (float)height / 448.0f;
 
-	// Resolve multisampled color before sampling it. Its depth buffer remains
-	// attached to the multisampled target and depth-tests the overlay copies.
-	if( tr.targets.msaa.fbo )
-	{
-		GL_BlitTarget(
-			&tr.targets.msaa, scene->fbo,
-			0, 0, scene->width, scene->height, GL_NEAREST );
-		outputFBO = tr.targets.msaa.fbo;
-	}
-	else
-	{
-		outputFBO = scene->fbo;
-	}
-
-	GL_BlitTarget(
-		scene, source->fbo,
-		0, 0, width, height, GL_NEAREST );
-
-	pglBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
-
+	// Save state before the copy. The quad fallback changes matrices and
+	// fixed-function state, while the framebuffer-blit path does not.
 	pglGetIntegerv( GL_MATRIX_MODE, &oldMatrixMode );
 	pglGetIntegerv( GL_VIEWPORT, oldViewport );
 	pglGetIntegerv( GL_DEPTH_FUNC, &oldDepthFunc );
@@ -1633,6 +1615,34 @@ void GL_ApplyClassicDOF( void )
 
 	GL_SelectTexture( XASH_TEXTURE0 );
 	pglGetTexEnviv( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &oldTextureEnvMode );
+
+	// Resolve multisampled color before sampling it. Its depth buffer remains
+	// attached to the multisampled target and depth-tests the overlay copies.
+	if( tr.targets.msaa.fbo )
+	{
+		GL_BlitTarget(
+			&tr.targets.msaa, scene->fbo,
+			0, 0, scene->width, scene->height, GL_NEAREST );
+		outputFBO = tr.targets.msaa.fbo;
+	}
+	else
+	{
+		outputFBO = scene->fbo;
+	}
+
+	if( GL_Support( GL_FRAMEBUFFER_BLIT_EXT ))
+	{
+		GL_BlitTarget(
+			scene, source->fbo,
+			0, 0, width, height, GL_NEAREST );
+	}
+	else
+	{
+		pglBindFramebuffer( GL_FRAMEBUFFER, source->fbo );
+		GL_DrawTargetQuad( scene, 0, 0, width, height, GL_NEAREST, 1.0f );
+	}
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
 
 	pglViewport( 0, 0, width, height );
 	Matrix4x4_CreateOrtho( postProjection, 0, width, height, 0, -99999, 99999 );
