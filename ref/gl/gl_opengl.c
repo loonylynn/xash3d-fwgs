@@ -43,7 +43,7 @@ CVAR_DEFINE_AUTO( r_ripple_spawntime, "0.1", FCVAR_GLCONFIG, "how fast new rippl
 CVAR_DEFINE_AUTO( r_large_lightmaps, "0", FCVAR_GLCONFIG|FCVAR_LATCH, "enable larger lightmap atlas textures (might break custom renderer mods)" );
 CVAR_DEFINE_AUTO( r_scene_scale, "1.0", FCVAR_GLCONFIG, "render the 3D scene at this fraction of the window resolution (0.1 to 8.0), HUD is unaffected" );
 CVAR_DEFINE_AUTO( r_temporal_feedback, "0", 0, "temporal frame-feedback strength (0 to 0.95)" );
-CVAR_DEFINE_AUTO( r_classic_dof, "0", FCVAR_GLCONFIG, "enable depth-tested screen-space blur" );
+CVAR_DEFINE_AUTO( r_classic_dof, "1", FCVAR_GLCONFIG, "enable depth-tested screen-space blur" );
 CVAR_DEFINE_AUTO( r_classic_dof_level, "1", FCVAR_GLCONFIG, "blur intensity level (0 to 10)" );
 CVAR_DEFINE_AUTO( r_classic_dof_depth, "64900", FCVAR_GLCONFIG, "depth threshold in 16-bit depth units (0 to 65536)" );
 
