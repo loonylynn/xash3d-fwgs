@@ -38,6 +38,24 @@ static void GL_FreeTemporalResources( void );
 static void GL_FreeClassicDOFResources( void );
 static qboolean GL_EnsureClassicDOFSource( int width, int height );
 
+static void GL_FreeRenderTarget( gl_rendertarget_t *target )
+{
+	if( target->fbo )
+		pglDeleteFramebuffers( 1, &target->fbo );
+
+	if( target->color )
+		pglDeleteRenderbuffers( 1, &target->color );
+
+	if( target->depth )
+		pglDeleteRenderbuffers( 1, &target->depth );
+
+	if( target->texnum )
+		GL_FreeTexture( target->texnum );
+
+	memset( target, 0, sizeof( *target ));
+}
+
+
 static void GL_FreeTemporalResources( void )
 {
 	// The viewmodel mask FBO borrows the scene depth/stencil renderbuffer.
