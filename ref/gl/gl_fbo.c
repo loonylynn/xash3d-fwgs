@@ -13,6 +13,9 @@ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 GNU General Public License for more details.
 */
 
+#include <stdint.h>
+#include <stdlib.h>
+
 #include "gl_local.h"
 
 #if !XASH_GLES || !XASH_GL_STATIC
@@ -32,10 +35,17 @@ static GLint s_temporalLocDepthFar = -1;
 static GLint s_temporalLocDepthTolerance = -1;
 
 #define TEMPORAL_VIEWMODEL_STENCIL_BIT 0x01u
+#define FILM_GRAIN_TEXTURE_SIZE 1024
+
+static gl_rendertarget_t s_filmGrainTexture;
+static float s_filmGrainTextureStrength = -1.0f;
+static qboolean s_filmGrainFailed;
 
 static void GL_FreeTemporalProgram( void );
 static void GL_FreeTemporalResources( void );
 static void GL_FreeClassicDOFResources( void );
+static void GL_FreeFilmGrainResources( void );
+static qboolean GL_EnsureFilmGrainTexture( float strength );
 static qboolean GL_EnsureClassicDOFSource( int width, int height );
 static void GL_TemporalDebugDrainErrors( const char *stage, unsigned int stageBit );
 
@@ -412,6 +422,7 @@ deletes all render targets, rendering goes directly to the window afterwards
 */
 void GL_FreeRenderTargets( void )
 {
+	GL_FreeFilmGrainResources();
 	GL_FreeClassicDOFResources();
 	GL_FreeTemporalResources();
 	GL_FreeRenderTarget( &tr.targets.msaa );
@@ -494,7 +505,8 @@ void GL_CheckRenderTargets( void )
 	float blurStrength = bound( 0.0f, r_temporal_feedback.value, 0.95f );
 	qboolean blurWanted = blurStrength > 0.0001f;
 	qboolean dofWanted = r_classic_dof.value > 0.0001f;
-	qboolean wanted = scale != 1.0f || blurWanted || dofWanted;
+	qboolean grainWanted = r_film_grain.value > 0.0001f;
+	qboolean wanted = scale != 1.0f || blurWanted || dofWanted || grainWanted;
 
 	GL_GetWindowSize( &width, &height );
 
@@ -1546,6 +1558,201 @@ static void GL_DrawClassicDOFOverlay(
 		pglTexCoord2f( 0.0f, 0.0f );
 		pglVertex2f( offsetX, height + offsetY );
 	pglEnd();
+}
+
+
+/*
+================
+GL_FreeFilmGrainResources
+
+releases the generated monochrome noise texture
+================
+*/
+static void GL_FreeFilmGrainResources( void )
+{
+	if( s_filmGrainTexture.texnum )
+		GL_FreeTexture( s_filmGrainTexture.texnum );
+
+	memset( &s_filmGrainTexture, 0, sizeof( s_filmGrainTexture ));
+	s_filmGrainTextureStrength = -1.0f;
+	s_filmGrainFailed = false;
+}
+
+
+/*
+================
+GL_EnsureFilmGrainTexture
+
+builds a monochrome noise tile centered at neutral gray. The texture is
+regenerated only when the user changes the intensity.
+================
+*/
+static qboolean GL_EnsureFilmGrainTexture( float strength )
+{
+	size_t pixelCount = (size_t)FILM_GRAIN_TEXTURE_SIZE * FILM_GRAIN_TEXTURE_SIZE;
+	byte *pixels;
+	uint32_t seed = 0x6d2b79f5u;
+	int flags = TF_NOMIPMAP | TF_LUMINANCE;
+	int texnum;
+
+	if( s_filmGrainFailed )
+		return false;
+
+	if( s_filmGrainTexture.texnum && s_filmGrainTextureStrength == strength )
+		return true;
+
+	pixels = malloc( pixelCount * 4 );
+	if( !pixels )
+	{
+		gEngfuncs.Con_Printf( S_WARN "Film grain: unable to allocate noise texture data\n" );
+		s_filmGrainFailed = true;
+		return false;
+	}
+
+	for( size_t i = 0; i < pixelCount; i++ )
+	{
+		int noise;
+		int value;
+
+		seed ^= seed << 13;
+		seed ^= seed >> 17;
+		seed ^= seed << 5;
+
+		noise = (int)(( seed >> 24 ) & 0x3f) - 32;
+		value = 128 + (int)( noise * strength );
+
+		pixels[i * 4 + 0] = (byte)value;
+		pixels[i * 4 + 1] = (byte)value;
+		pixels[i * 4 + 2] = (byte)value;
+		pixels[i * 4 + 3] = 255;
+	}
+
+	if( s_filmGrainTexture.texnum )
+		flags |= TF_UPDATE;
+
+	texnum = GL_CreateTexture(
+		"*r_film_grain_noise",
+		FILM_GRAIN_TEXTURE_SIZE,
+		FILM_GRAIN_TEXTURE_SIZE,
+		pixels,
+		flags );
+
+	free( pixels );
+
+	if( texnum <= 0 )
+	{
+		gEngfuncs.Con_Printf( S_WARN "Film grain: unable to create noise texture\n" );
+		memset( &s_filmGrainTexture, 0, sizeof( s_filmGrainTexture ));
+		s_filmGrainFailed = true;
+		return false;
+	}
+
+	s_filmGrainTexture.texnum = texnum;
+	s_filmGrainTexture.width = FILM_GRAIN_TEXTURE_SIZE;
+	s_filmGrainTexture.height = FILM_GRAIN_TEXTURE_SIZE;
+	s_filmGrainTextureStrength = strength;
+	return true;
+}
+
+
+/*
+================
+GL_ApplyFilmGrain
+
+draws a subtle monochrome multiplicative grain overlay after temporal
+feedback, so the noise is not accumulated into the temporal history
+================
+*/
+void GL_ApplyFilmGrain( void )
+{
+	const gl_rendertarget_t *screen = &tr.targets.screen;
+	float strength = bound( 0.0f, r_film_grain_strength.value, 1.0f );
+	GLint oldCull;
+	uint32_t frameHash;
+	float offsetS, offsetT;
+	float s0, s1, t0, t1;
+	matrix4x4 projection;
+	matrix4x4 modelview;
+
+	if( r_film_grain.value <= 0.0001f || strength <= 0.0001f )
+	{
+		if( s_filmGrainTexture.texnum || s_filmGrainFailed )
+			GL_FreeFilmGrainResources();
+		return;
+	}
+
+	if( !GL_RenderTargetsActive() || !screen->fbo || !screen->texnum )
+		return;
+
+	if( !GL_EnsureFilmGrainTexture( strength ))
+		return;
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	pglViewport( 0, 0, screen->width, screen->height );
+
+	Matrix4x4_CreateOrtho( projection, 0, screen->width, screen->height, 0, -99999, 99999 );
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( projection );
+
+	Matrix4x4_LoadIdentity( modelview );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( modelview );
+
+	oldCull = glState.faceCull;
+	GL_Cull( GL_NONE );
+	pglDisable( GL_DEPTH_TEST );
+	pglDepthMask( GL_FALSE );
+	pglDisable( GL_SCISSOR_TEST );
+	pglDisable( GL_STENCIL_TEST );
+	pglDisable( GL_ALPHA_TEST );
+	pglDisable( GL_FOG );
+
+	/*
+	 * The noise texture is centered on 0.5. These factors make its deviation
+	 * multiplicative around neutral exposure instead of washing the frame
+	 * toward gray.
+	 */
+	pglEnable( GL_BLEND );
+	pglBlendFunc( GL_DST_COLOR, GL_SRC_COLOR );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+
+	GL_Bind( XASH_TEXTURE0, s_filmGrainTexture.texnum );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+	pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
+
+	/* Move the tile each frame to avoid a stationary repeating pattern. */
+	frameHash = (uint32_t)tr.realframecount * 1664525u + 1013904223u;
+	offsetS = (float)( frameHash & ( FILM_GRAIN_TEXTURE_SIZE - 1 )) / FILM_GRAIN_TEXTURE_SIZE;
+	frameHash ^= frameHash >> 16;
+	frameHash *= 2246822519u;
+	offsetT = (float)( frameHash & ( FILM_GRAIN_TEXTURE_SIZE - 1 )) / FILM_GRAIN_TEXTURE_SIZE;
+
+	s0 = offsetS;
+	s1 = s0 + (float)screen->width / FILM_GRAIN_TEXTURE_SIZE;
+	t0 = offsetT;
+	t1 = t0 + (float)screen->height / FILM_GRAIN_TEXTURE_SIZE;
+
+	pglBegin( GL_QUADS );
+		pglTexCoord2f( s0, t1 );
+		pglVertex2f( 0.0f, 0.0f );
+		pglTexCoord2f( s1, t1 );
+		pglVertex2f( screen->width, 0.0f );
+		pglTexCoord2f( s1, t0 );
+		pglVertex2f( screen->width, screen->height );
+		pglTexCoord2f( s0, t0 );
+		pglVertex2f( 0.0f, screen->height );
+	pglEnd();
+
+	/* Restore the state expected by the regular 2D interface. */
+	pglDisable( GL_BLEND );
+	pglBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
+	pglEnable( GL_DEPTH_TEST );
+	pglDepthMask( GL_TRUE );
+	GL_Cull( oldCull );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	GL_CleanupAllTextureUnits();
+	GL_SelectTexture( XASH_TEXTURE0 );
 }
 
 
