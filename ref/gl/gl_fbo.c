@@ -1479,8 +1479,15 @@ void GL_ApplyTemporalFeedback( void )
 
 	pglDisable( GL_SCISSOR_TEST );
 	pglDisable( GL_STENCIL_TEST );
+	/*
+	 * The non-static GL2 shim owns its active-program cache. Resetting the
+	 * program directly here would desynchronize that cache before the
+	 * fullscreen quad is submitted through GL_DrawTargetQuad.
+	 */
+#if XASH_GL_STATIC
 	if( GL_Support( GL_SHADER_OBJECTS_EXT ))
 		pglUseProgramObjectARB( 0 );
+#endif
 
 	GL_DrawTargetQuad(
 		history, 0, 0,
