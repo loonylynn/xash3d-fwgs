@@ -1687,7 +1687,8 @@ void GL_ApplyFilmGrain( void )
 	if( !GL_EnsureFilmGrainTexture( strength ))
 		return;
 
-	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	/* Resolve any pending scene work before drawing to the final target. */
+	GL_BindScreenTarget();
 	pglViewport( 0, 0, screen->width, screen->height );
 
 	Matrix4x4_CreateOrtho( projection, 0, screen->width, screen->height, 0, -99999, 99999 );
