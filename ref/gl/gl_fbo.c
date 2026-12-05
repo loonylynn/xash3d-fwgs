@@ -1710,8 +1710,16 @@ void GL_ApplyClassicDOF( void )
 	pglDisable( GL_ALPHA_TEST );
 	pglDisable( GL_FOG );
 	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	/*
+	 * The GL2 shim owns its program cache in non-static builds. Binding
+	 * program zero directly here would desynchronize that cache; the next
+	 * immediate-mode quad could then skip selecting its shader and attempt
+	 * uniform updates with no active program.
+	 */
+#if XASH_GL_STATIC
 	if( GL_Support( GL_SHADER_OBJECTS_EXT ))
 		pglUseProgramObjectARB( 0 );
+#endif
 	GL_ClassicDOFCheckErrors( "compositor state setup", 1u << 4 );
 
 	// Section one: four fixed diagonal copies at AlphaLevel * 0.33 pixels.
