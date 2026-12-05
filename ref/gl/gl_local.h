@@ -377,6 +377,7 @@ void GL_BindScreenTarget( void );
 qboolean GL_CaptureTemporalDepth( void );
 void GL_ApplyTemporalFeedback( void );
 void GL_ApplyClassicDOF( void );
+void GL_ApplyFilmGrain( void );
 qboolean GL_BeginTemporalViewModelMask( void );
 void GL_EndTemporalViewModelMask( qboolean active );
 void GL_BindWindowTarget( void );
@@ -389,6 +390,7 @@ static inline void GL_BindScreenTarget( void ) { }
 static inline qboolean GL_CaptureTemporalDepth( void ) { return false; }
 static inline void GL_ApplyTemporalFeedback( void ) { }
 static inline void GL_ApplyClassicDOF( void ) { }
+static inline void GL_ApplyFilmGrain( void ) { }
 static inline qboolean GL_BeginTemporalViewModelMask( void ) { return false; }
 static inline void GL_EndTemporalViewModelMask( qboolean active ) { (void)active; }
 static inline void GL_BindWindowTarget( void ) { }
@@ -862,6 +864,8 @@ extern convar_t r_temporal_feedback;
 extern convar_t r_classic_dof;
 extern convar_t r_classic_dof_level;
 extern convar_t r_classic_dof_depth;
+extern convar_t r_film_grain;
+extern convar_t r_film_grain_strength;
 
 //
 // engine shared convars
