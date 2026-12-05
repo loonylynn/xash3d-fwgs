@@ -36,55 +36,7 @@ static GLint s_temporalLocDepthTolerance = -1;
 static void GL_FreeTemporalProgram( void );
 static void GL_FreeTemporalResources( void );
 static void GL_FreeClassicDOFResources( void );
-static qboolean GL_EnsureClassicDOFSource( int width, int height )
-{
-	gl_rendertarget_t *source = &tr.targets.classic_dof_source;
-	gl_rendertarget_t *half = &tr.targets.classic_dof_half;
-	int halfWidth = Q_max( 1, width >> 1 );
-	int halfHeight = Q_max( 1, height >> 1 );
-
-	if( width <= 0 || height <= 0 || tr.targets.classic_dof_failed )
-		return false;
-
-	if( source->fbo && source->width == width && source->height == height &&
-		half->fbo && half->width == halfWidth && half->height == halfHeight )
-		return true;
-
-	GL_FreeRenderTarget( source );
-	GL_FreeRenderTarget( half );
-
-	if( !GL_CreateRenderTarget(
-			source,
-			"*fbo_classic_depth_blur_source",
-			width, height, 0, RT_COLOR_TEXTURE ) )
-	{
-		tr.targets.classic_dof_failed = true;
-		gEngfuncs.Con_Printf(
-			S_WARN "Depth-tested blur: couldn't create source target\\n" );
-		return false;
-	}
-
-	if( !GL_CreateRenderTarget(
-			half,
-			"*fbo_classic_depth_blur_half",
-			halfWidth, halfHeight, 0, RT_COLOR_TEXTURE ) )
-	{
-		GL_FreeRenderTarget( source );
-		tr.targets.classic_dof_failed = true;
-		gEngfuncs.Con_Printf(
-			S_WARN "Depth-tested blur: couldn't create half-resolution target\\n" );
-		return false;
-	}
-
-	return true;
-}
-static void GL_FreeClassicDOFResources( void )
-{
-	GL_FreeRenderTarget( &tr.targets.classic_dof_source );
-	GL_FreeRenderTarget( &tr.targets.classic_dof_half );
-	tr.targets.classic_dof_failed = false;
-}
-
+static qboolean GL_EnsureClassicDOFSource( int width, int height );
 
 static void GL_FreeTemporalResources( void )
 {
@@ -112,6 +64,14 @@ static void GL_FreeTemporalResources( void )
 	tr.targets.previous_view_projection_valid = false;
 
 	GL_FreeTemporalProgram();
+}
+
+
+static void GL_FreeClassicDOFResources( void )
+{
+	GL_FreeRenderTarget( &tr.targets.classic_dof_source );
+	GL_FreeRenderTarget( &tr.targets.classic_dof_half );
+	tr.targets.classic_dof_failed = false;
 }
 
 
@@ -384,14 +344,19 @@ static void GL_EnsureTemporalHistory( int width, int height )
 static qboolean GL_EnsureClassicDOFSource( int width, int height )
 {
 	gl_rendertarget_t *source = &tr.targets.classic_dof_source;
+	gl_rendertarget_t *half = &tr.targets.classic_dof_half;
+	int halfWidth = Q_max( 1, width >> 1 );
+	int halfHeight = Q_max( 1, height >> 1 );
 
 	if( width <= 0 || height <= 0 || tr.targets.classic_dof_failed )
 		return false;
 
-	if( source->fbo && source->width == width && source->height == height )
+	if( source->fbo && source->width == width && source->height == height &&
+		half->fbo && half->width == halfWidth && half->height == halfHeight )
 		return true;
 
 	GL_FreeRenderTarget( source );
+	GL_FreeRenderTarget( half );
 
 	if( !GL_CreateRenderTarget(
 			source,
@@ -400,13 +365,24 @@ static qboolean GL_EnsureClassicDOFSource( int width, int height )
 	{
 		tr.targets.classic_dof_failed = true;
 		gEngfuncs.Con_Printf(
-			S_WARN "Depth-tested blur: couldn't create source target\n" );
+			S_WARN "Depth-tested blur: couldn't create source target\\n" );
+		return false;
+	}
+
+	if( !GL_CreateRenderTarget(
+			half,
+			"*fbo_classic_depth_blur_half",
+			halfWidth, halfHeight, 0, RT_COLOR_TEXTURE ) )
+	{
+		GL_FreeRenderTarget( source );
+		tr.targets.classic_dof_failed = true;
+		gEngfuncs.Con_Printf(
+			S_WARN "Depth-tested blur: couldn't create half-resolution target\\n" );
 		return false;
 	}
 
 	return true;
 }
-
 
 /*
 ================
@@ -1550,15 +1526,7 @@ static void GL_DrawClassicDOFOverlay(
 ================
 GL_ApplyClassicDOF
 
-Composite shifted copies of the captured scene at a selected depth value.
-The depth test protects all geometry closer than the compositing plane.
-================
-*/
-/*
-================
-GL_ApplyClassicDOF
-
-Apply the two original depth-tested compositing sections in sequence:
+Apply the two depth-tested compositing sections in sequence:
 four directional overlays, an optional half-resolution fractional overlay,
 then the intensity-table-driven directional passes.
 ================
