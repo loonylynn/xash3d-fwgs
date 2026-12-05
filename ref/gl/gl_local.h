@@ -208,6 +208,8 @@ typedef struct
 	gl_rendertarget_t screen; // 2D pass, sized like the window
 	gl_rendertarget_t history; // previous composited frame
 	gl_rendertarget_t feedback_source; // current frame snapshot
+	gl_rendertarget_t classic_dof_source; // captured image used by depth-tested blur
+	qboolean classic_dof_failed;
 	gl_rendertarget_t viewmodel_mask; // legacy temporal coverage target
 	gl_rendertarget_t viewmodel_mask_history; // legacy temporal coverage history
 	GLuint depth_current;
@@ -373,6 +375,7 @@ void GL_BindSceneTarget( void );
 void GL_BindScreenTarget( void );
 qboolean GL_CaptureTemporalDepth( void );
 void GL_ApplyTemporalFeedback( void );
+void GL_ApplyClassicDOF( void );
 qboolean GL_BeginTemporalViewModelMask( void );
 void GL_EndTemporalViewModelMask( qboolean active );
 void GL_BindWindowTarget( void );
@@ -384,6 +387,7 @@ static inline void GL_BindSceneTarget( void ) { }
 static inline void GL_BindScreenTarget( void ) { }
 static inline qboolean GL_CaptureTemporalDepth( void ) { return false; }
 static inline void GL_ApplyTemporalFeedback( void ) { }
+static inline void GL_ApplyClassicDOF( void ) { }
 static inline qboolean GL_BeginTemporalViewModelMask( void ) { return false; }
 static inline void GL_EndTemporalViewModelMask( qboolean active ) { (void)active; }
 static inline void GL_BindWindowTarget( void ) { }
@@ -854,6 +858,10 @@ extern convar_t r_ripple_spawntime;
 extern convar_t r_large_lightmaps;
 extern convar_t r_scene_scale;
 extern convar_t r_temporal_feedback;
+extern convar_t r_classic_dof;
+extern convar_t r_classic_dof_level;
+extern convar_t r_classic_dof_depth;
+extern convar_t r_classic_dof_path;
 
 //
 // engine shared convars

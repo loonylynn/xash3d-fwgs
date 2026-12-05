@@ -35,6 +35,8 @@ static GLint s_temporalLocDepthTolerance = -1;
 
 static void GL_FreeTemporalProgram( void );
 static void GL_FreeTemporalResources( void );
+static void GL_FreeClassicDOFResources( void );
+static qboolean GL_EnsureClassicDOFSource( int width, int height );
 static qboolean GL_EnsureTemporalDepth( int width, int height );
 static qboolean GL_EnsureTemporalViewModelMask( int width, int height );
 static qboolean GL_CaptureTemporalViewModelMask( void );
@@ -56,6 +58,13 @@ static void GL_FreeRenderTarget( gl_rendertarget_t *target )
 
 	memset( target, 0, sizeof( *target ));
 }
+
+static void GL_FreeClassicDOFResources( void )
+{
+	GL_FreeRenderTarget( &tr.targets.classic_dof_source );
+	tr.targets.classic_dof_failed = false;
+}
+
 
 static void GL_FreeTemporalResources( void )
 {
@@ -352,6 +361,32 @@ static void GL_EnsureTemporalHistory( int width, int height )
 	}
 }
 
+static qboolean GL_EnsureClassicDOFSource( int width, int height )
+{
+	gl_rendertarget_t *source = &tr.targets.classic_dof_source;
+
+	if( width <= 0 || height <= 0 || tr.targets.classic_dof_failed )
+		return false;
+
+	if( source->fbo && source->width == width && source->height == height )
+		return true;
+
+	GL_FreeRenderTarget( source );
+
+	if( !GL_CreateRenderTarget(
+			source,
+			"*fbo_classic_depth_blur_source",
+			width, height, 0, RT_COLOR_TEXTURE ) )
+	{
+		tr.targets.classic_dof_failed = true;
+		gEngfuncs.Con_Printf(
+			S_WARN "Depth-tested blur: couldn't create source target\\n" );
+		return false;
+	}
+
+	return true;
+}
+
 
 /*
 ================
@@ -362,6 +397,7 @@ deletes all render targets, rendering goes directly to the window afterwards
 */
 void GL_FreeRenderTargets( void )
 {
+	GL_FreeClassicDOFResources();
 	GL_FreeTemporalResources();
 	GL_FreeRenderTarget( &tr.targets.msaa );
 	GL_FreeRenderTarget( &tr.targets.scene );
@@ -442,12 +478,16 @@ void GL_CheckRenderTargets( void )
 	float scale = bound( 0.1f, r_scene_scale.value, 8.0f );
 	float blurStrength = bound( 0.0f, r_temporal_feedback.value, 0.95f );
 	qboolean blurWanted = blurStrength > 0.0001f;
-	qboolean wanted = scale != 1.0f || blurWanted;
+	qboolean dofWanted = r_classic_dof.value > 0.0001f;
+	qboolean wanted = scale != 1.0f || blurWanted || dofWanted;
 
 	GL_GetWindowSize( &width, &height );
 
         if( !blurWanted )
 		GL_FreeTemporalResources();
+
+	if( !dofWanted )
+		GL_FreeClassicDOFResources();
 
 	if( FBitSet( r_scene_scale.flags, FCVAR_CHANGED ))
 	{
@@ -473,6 +513,8 @@ void GL_CheckRenderTargets( void )
 		&& tr.targets.msaa.samples == samples )
 	{
 	        GL_EnsureTemporalHistory( width, height );
+		if( dofWanted )
+			GL_EnsureClassicDOFSource( scene_width, scene_height );
 
 		pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
 		glState.sceneTargetDrawn = false;
@@ -505,6 +547,8 @@ void GL_CheckRenderTargets( void )
 	}
 
 	GL_EnsureTemporalHistory( width, height );
+	if( dofWanted )
+		GL_EnsureClassicDOFSource( scene_width, scene_height );
 	gEngfuncs.Con_Reportf( "%s: scene %dx%d (%dx MSAA), screen %dx%d\n", __func__, scene_width, scene_height, samples, width, height );
 
 	pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
@@ -1442,6 +1486,255 @@ void GL_ApplyTemporalFeedback( void )
 		screen->width, screen->height, GL_NEAREST );
 	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
 }
+
+/*
+================
+GL_DrawClassicDOFOverlay
+
+Draw one captured-image copy at a fixed depth-buffer position.
+The depth test leaves surfaces in front of the overlay plane untouched.
+================
+*/
+static void GL_DrawClassicDOFOverlay(
+	int width,
+	int height,
+	float offsetX,
+	float offsetY,
+	float alpha,
+	float depthValue )
+{
+	float depth = bound( 0.0f, depthValue, 65536.0f ) / 65536.0f;
+
+	pglDepthRange( depth, depth );
+	pglColor4f( 1.0f, 1.0f, 1.0f, bound( 0.0f, alpha, 1.0f ));
+
+	pglBegin( GL_QUADS );
+		pglTexCoord2f( 0.0f, 1.0f );
+		pglVertex2f( offsetX, offsetY );
+
+		pglTexCoord2f( 1.0f, 1.0f );
+		pglVertex2f( width + offsetX, offsetY );
+
+		pglTexCoord2f( 1.0f, 0.0f );
+		pglVertex2f( width + offsetX, height + offsetY );
+
+		pglTexCoord2f( 0.0f, 0.0f );
+		pglVertex2f( offsetX, height + offsetY );
+	pglEnd();
+}
+
+
+/*
+================
+GL_ApplyClassicDOF
+
+Composite shifted copies of the captured scene at a selected depth value.
+The depth test protects all geometry closer than the compositing plane.
+================
+*/
+void GL_ApplyClassicDOF( void )
+{
+	static const float levelOffsets[11] = {
+		0.0f, 0.60f, 1.50f, 2.60f, 1.50f, 1.60f,
+		1.60f, 2.50f, 2.60f, 4.50f, 6.60f
+	};
+	static const int levelPasses[11] = {
+		0, 1, 1, 1, 2, 3, 4, 4, 4, 4, 4
+	};
+
+	gl_rendertarget_t *source = &tr.targets.classic_dof_source;
+	const gl_rendertarget_t *scene = &tr.targets.scene;
+	matrix4x4 postProjection, postModelview;
+	float level;
+	float baseDepth;
+	float offsetXScale, offsetYScale;
+	int levelIndex;
+	int passCount;
+	int width, height;
+	int path;
+	GLuint outputFBO;
+	GLint oldMatrixMode;
+	GLint oldViewport[4];
+	GLint oldDepthFunc;
+	GLint oldBlendSrc, oldBlendDst;
+	GLint oldTextureEnvMode;
+	GLdouble oldDepthRange[2];
+	GLboolean oldDepthMask;
+	GLboolean oldBlend, oldAlphaTest, oldDepthTest;
+	GLboolean oldFog, oldStencil, oldScissor;
+	GLint oldCull = glState.faceCull;
+	int oldTMU = glState.activeTMU;
+
+	if( r_classic_dof.value <= 0.0001f ||
+		!GL_RenderTargetsActive() ||
+		tr.targets.classic_dof_failed ||
+		!source->fbo || !source->texnum ||
+		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW | RF_DRAW_OVERVIEW ) ||
+		!FBitSet( RI.rvp.flags, RF_DRAW_WORLD ) ||
+		tr.rotation != 0 )
+		return;
+
+	// The initial pass targets the normal full-screen view. Split-screen and
+	// secondary viewports need separate source rectangles and texture mapping.
+	if( RI.rvp.viewport[0] != 0 || RI.rvp.viewport[1] != 0 ||
+		RI.rvp.viewport[2] != gpGlobals->width ||
+		RI.rvp.viewport[3] != gpGlobals->height )
+		return;
+
+	level = bound( 0.0f, r_classic_dof_level.value, 10.0f );
+	levelIndex = (int)floorf( level );
+	path = r_classic_dof_path.value >= 0.5f ? 1 : 0;
+	passCount = path ? 4 : levelPasses[levelIndex];
+
+	if( passCount <= 0 )
+		return;
+
+	baseDepth = bound( 0.0f, r_classic_dof_depth.value, 65536.0f );
+	width = source->width;
+	height = source->height;
+	offsetXScale = (float)width / 640.0f;
+	offsetYScale = (float)height / 448.0f;
+
+	// Resolve multisampled color before sampling it. Its depth buffer remains
+	// attached to the multisampled target and depth-tests the overlay copies.
+	if( tr.targets.msaa.fbo )
+	{
+		GL_BlitTarget(
+			&tr.targets.msaa, scene->fbo,
+			0, 0, scene->width, scene->height, GL_NEAREST );
+		outputFBO = tr.targets.msaa.fbo;
+	}
+	else
+	{
+		outputFBO = scene->fbo;
+	}
+
+	GL_BlitTarget(
+		scene, source->fbo,
+		0, 0, width, height, GL_NEAREST );
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
+
+	pglGetIntegerv( GL_MATRIX_MODE, &oldMatrixMode );
+	pglGetIntegerv( GL_VIEWPORT, oldViewport );
+	pglGetIntegerv( GL_DEPTH_FUNC, &oldDepthFunc );
+	pglGetIntegerv( GL_BLEND_SRC, &oldBlendSrc );
+	pglGetIntegerv( GL_BLEND_DST, &oldBlendDst );
+	pglGetBooleanv( GL_DEPTH_WRITEMASK, &oldDepthMask );
+	pglGetDoublev( GL_DEPTH_RANGE, oldDepthRange );
+	oldBlend = pglIsEnabled( GL_BLEND );
+	oldAlphaTest = pglIsEnabled( GL_ALPHA_TEST );
+	oldDepthTest = pglIsEnabled( GL_DEPTH_TEST );
+	oldFog = pglIsEnabled( GL_FOG );
+	oldStencil = pglIsEnabled( GL_STENCIL_TEST );
+	oldScissor = pglIsEnabled( GL_SCISSOR_TEST );
+
+	GL_SelectTexture( XASH_TEXTURE0 );
+	pglGetTexEnviv( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &oldTextureEnvMode );
+
+	pglViewport( 0, 0, width, height );
+	Matrix4x4_CreateOrtho( postProjection, 0, width, height, 0, -99999, 99999 );
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( postProjection );
+	Matrix4x4_LoadIdentity( postModelview );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( postModelview );
+
+	GL_Cull( GL_NONE );
+	pglDisable( GL_SCISSOR_TEST );
+	pglDisable( GL_STENCIL_TEST );
+	pglEnable( GL_DEPTH_TEST );
+	pglDepthFunc( GL_LEQUAL );
+	pglDepthMask( GL_FALSE );
+	pglEnable( GL_BLEND );
+	pglBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
+	pglDisable( GL_ALPHA_TEST );
+	pglDisable( GL_FOG );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+
+	if( GL_Support( GL_SHADER_OBJECTS_EXT ))
+		pglUseProgramObjectARB( 0 );
+
+	GL_Bind( XASH_TEXTURE0, source->texnum );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+	pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
+
+	if( path == 0 )
+	{
+		for( int i = 0; i < passCount; i++ )
+		{
+			float offset = levelOffsets[levelIndex];
+			float dx = ( i == 0 || i == 3 ) ? -offset : offset;
+			float dy = ( i == 0 || i == 2 ) ? -offset : offset;
+			float depthValue = Q_min( 65536.0f, baseDepth + (float)( i + 1 ) * 100.0f );
+
+			GL_DrawClassicDOFOverlay(
+				width, height,
+				dx * offsetXScale, dy * offsetYScale,
+				0.5f, depthValue );
+		}
+	}
+	else
+	{
+		float offset = level * 0.33f;
+		float lastDX = -offset;
+		float lastDY = offset;
+		float depthValue = baseDepth;
+
+		for( int i = 0; i < 4; i++ )
+		{
+			float dx = ( i == 0 || i == 3 ) ? -offset : offset;
+			float dy = ( i == 0 || i == 2 ) ? -offset : offset;
+			depthValue = Q_min( 65536.0f, depthValue + 100.0f );
+			lastDX = dx;
+			lastDY = dy;
+
+			GL_DrawClassicDOFOverlay(
+				width, height,
+				dx * offsetXScale, dy * offsetYScale,
+				0.5f, depthValue );
+		}
+
+		if( level > 1.0f )
+		{
+			float alpha = bound( 0.0f, ( level - 1.0f ) * 25.0f / 255.0f, 1.0f );
+			GL_DrawClassicDOFOverlay(
+				width, height,
+				( 0.25f + lastDX ) * offsetXScale,
+				( 0.25f + lastDY ) * offsetYScale,
+				alpha, depthValue );
+		}
+	}
+
+	pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, oldTextureEnvMode );
+	GL_CleanupAllTextureUnits();
+	GL_SelectTexture( oldTMU );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	GL_Cull( oldCull );
+
+	pglViewport( oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3] );
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( RI.projectionMatrix );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( RI.worldviewMatrix );
+	pglMatrixMode( oldMatrixMode );
+
+	pglDepthRange( oldDepthRange[0], oldDepthRange[1] );
+	pglDepthFunc( oldDepthFunc );
+	pglDepthMask( oldDepthMask );
+	pglBlendFunc( oldBlendSrc, oldBlendDst );
+
+	if( oldBlend ) pglEnable( GL_BLEND ); else pglDisable( GL_BLEND );
+	if( oldAlphaTest ) pglEnable( GL_ALPHA_TEST ); else pglDisable( GL_ALPHA_TEST );
+	if( oldDepthTest ) pglEnable( GL_DEPTH_TEST ); else pglDisable( GL_DEPTH_TEST );
+	if( oldFog ) pglEnable( GL_FOG ); else pglDisable( GL_FOG );
+	if( oldStencil ) pglEnable( GL_STENCIL_TEST ); else pglDisable( GL_STENCIL_TEST );
+	if( oldScissor ) pglEnable( GL_SCISSOR_TEST ); else pglDisable( GL_SCISSOR_TEST );
+
+	glState.sceneTargetDrawn = true;
+}
+
 
 /*
 ================

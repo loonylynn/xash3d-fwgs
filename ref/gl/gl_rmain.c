@@ -1185,6 +1185,10 @@ void R_RenderFrame( const ref_viewpass_t *rvp )
 	tr.realframecount++; // right called after viewmodel events
 	R_RenderScene();
 
+	// Apply depth-tested screen-space blur before temporal feedback and 2D drawing.
+	if( !FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW ))
+		GL_ApplyClassicDOF();
+
 	// Composite the completed 3D view, including the first-person viewmodel.
 	if( !FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW ))
 		GL_ApplyTemporalFeedback();
