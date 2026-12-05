@@ -1523,7 +1523,10 @@ static void GL_DrawClassicDOFOverlay(
 	float depth = bound( 0.0f, depthValue, 65536.0f ) / 65536.0f;
 
 	pglDepthRange( depth, depth );
+	GL_ClassicDOFCheckErrors( "overlay depth-range", 1u << 23 );
+
 	pglColor4f( 1.0f, 1.0f, 1.0f, bound( 0.0f, alpha, 1.0f ));
+	GL_ClassicDOFCheckErrors( "overlay color", 1u << 24 );
 
 	pglBegin( GL_QUADS );
 		pglTexCoord2f( 0.0f, 1.0f );
@@ -1538,6 +1541,7 @@ static void GL_DrawClassicDOFOverlay(
 		pglTexCoord2f( 0.0f, 0.0f );
 		pglVertex2f( offsetX, height + offsetY );
 	pglEnd();
+	GL_ClassicDOFCheckErrors( "overlay quad submission", 1u << 25 );
 }
 
 
