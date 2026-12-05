@@ -208,7 +208,8 @@ typedef struct
 	gl_rendertarget_t screen; // 2D pass, sized like the window
 	gl_rendertarget_t history; // previous composited frame
 	gl_rendertarget_t feedback_source; // current frame snapshot
-	gl_rendertarget_t classic_dof_source; // captured image used by depth-tested blur
+	gl_rendertarget_t classic_dof_source; // full-resolution captured image
+	gl_rendertarget_t classic_dof_half; // half-resolution capture for fractional blur overlay
 	qboolean classic_dof_failed;
 	gl_rendertarget_t viewmodel_mask; // legacy temporal coverage target
 	gl_rendertarget_t viewmodel_mask_history; // legacy temporal coverage history
@@ -861,7 +862,6 @@ extern convar_t r_temporal_feedback;
 extern convar_t r_classic_dof;
 extern convar_t r_classic_dof_level;
 extern convar_t r_classic_dof_depth;
-extern convar_t r_classic_dof_path;
 
 //
 // engine shared convars

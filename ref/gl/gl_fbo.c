@@ -36,32 +36,52 @@ static GLint s_temporalLocDepthTolerance = -1;
 static void GL_FreeTemporalProgram( void );
 static void GL_FreeTemporalResources( void );
 static void GL_FreeClassicDOFResources( void );
-static qboolean GL_EnsureClassicDOFSource( int width, int height );
-static qboolean GL_EnsureTemporalDepth( int width, int height );
-static qboolean GL_EnsureTemporalViewModelMask( int width, int height );
-static qboolean GL_CaptureTemporalViewModelMask( void );
-static void GL_TemporalDebugDrainErrors( const char *stage, unsigned int stageBit );
-
-static void GL_FreeRenderTarget( gl_rendertarget_t *target )
+static qboolean GL_EnsureClassicDOFSource( int width, int height )
 {
-	if( target->fbo )
-		pglDeleteFramebuffers( 1, &target->fbo );
+	gl_rendertarget_t *source = &tr.targets.classic_dof_source;
+	gl_rendertarget_t *half = &tr.targets.classic_dof_half;
+	int halfWidth = Q_max( 1, width >> 1 );
+	int halfHeight = Q_max( 1, height >> 1 );
 
-	if( target->color )
-		pglDeleteRenderbuffers( 1, &target->color );
+	if( width <= 0 || height <= 0 || tr.targets.classic_dof_failed )
+		return false;
 
-	if( target->depth )
-		pglDeleteRenderbuffers( 1, &target->depth );
+	if( source->fbo && source->width == width && source->height == height &&
+		half->fbo && half->width == halfWidth && half->height == halfHeight )
+		return true;
 
-	if( target->texnum )
-		GL_FreeTexture( target->texnum );
+	GL_FreeRenderTarget( source );
+	GL_FreeRenderTarget( half );
 
-	memset( target, 0, sizeof( *target ));
+	if( !GL_CreateRenderTarget(
+			source,
+			"*fbo_classic_depth_blur_source",
+			width, height, 0, RT_COLOR_TEXTURE ) )
+	{
+		tr.targets.classic_dof_failed = true;
+		gEngfuncs.Con_Printf(
+			S_WARN "Depth-tested blur: couldn't create source target\\n" );
+		return false;
+	}
+
+	if( !GL_CreateRenderTarget(
+			half,
+			"*fbo_classic_depth_blur_half",
+			halfWidth, halfHeight, 0, RT_COLOR_TEXTURE ) )
+	{
+		GL_FreeRenderTarget( source );
+		tr.targets.classic_dof_failed = true;
+		gEngfuncs.Con_Printf(
+			S_WARN "Depth-tested blur: couldn't create half-resolution target\\n" );
+		return false;
+	}
+
+	return true;
 }
-
 static void GL_FreeClassicDOFResources( void )
 {
 	GL_FreeRenderTarget( &tr.targets.classic_dof_source );
+	GL_FreeRenderTarget( &tr.targets.classic_dof_half );
 	tr.targets.classic_dof_failed = false;
 }
 
@@ -1534,6 +1554,15 @@ Composite shifted copies of the captured scene at a selected depth value.
 The depth test protects all geometry closer than the compositing plane.
 ================
 */
+/*
+================
+GL_ApplyClassicDOF
+
+Apply the two original depth-tested compositing sections in sequence:
+four directional overlays, an optional half-resolution fractional overlay,
+then the intensity-table-driven directional passes.
+================
+*/
 void GL_ApplyClassicDOF( void )
 {
 	static const float levelOffsets[11] = {
@@ -1545,24 +1574,19 @@ void GL_ApplyClassicDOF( void )
 	};
 
 	gl_rendertarget_t *source = &tr.targets.classic_dof_source;
+	gl_rendertarget_t *half = &tr.targets.classic_dof_half;
 	const gl_rendertarget_t *scene = &tr.targets.scene;
 	matrix4x4 postProjection, postModelview;
-	float level;
-	float baseDepth;
+	float level, baseDepth;
 	float offsetXScale, offsetYScale;
-	int levelIndex;
-	int passCount;
+	int levelIndex, tablePasses;
 	int width, height;
-	int path;
 	GLuint outputFBO;
-	GLint oldMatrixMode;
-	GLint oldViewport[4];
-	GLint oldDepthFunc;
-	GLint oldBlendSrc, oldBlendDst;
-	GLint oldTextureEnvMode;
+	GLuint tableSourceTexture;
+	GLint oldMatrixMode, oldViewport[4];
+	GLint oldDepthFunc, oldBlendSrc, oldBlendDst, oldTextureEnvMode;
 	GLdouble oldDepthRange[2];
-	GLboolean oldDepthMask;
-	GLboolean oldBlend, oldAlphaTest, oldDepthTest;
+	GLboolean oldDepthMask, oldBlend, oldAlphaTest, oldDepthTest;
 	GLboolean oldFog, oldStencil, oldScissor;
 	GLint oldCull = glState.faceCull;
 	int oldTMU = glState.activeTMU;
@@ -1570,14 +1594,13 @@ void GL_ApplyClassicDOF( void )
 	if( r_classic_dof.value <= 0.0001f ||
 		!GL_RenderTargetsActive() ||
 		tr.targets.classic_dof_failed ||
-		!source->fbo || !source->texnum ||
+		!source->fbo || !source->texnum || !half->fbo || !half->texnum ||
 		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW | RF_DRAW_OVERVIEW ) ||
 		!FBitSet( RI.rvp.flags, RF_DRAW_WORLD ) ||
 		tr.rotation != 0 )
 		return;
 
-	// The initial pass targets the normal full-screen view. Split-screen and
-	// secondary viewports need separate source rectangles and texture mapping.
+	// The initial implementation handles a normal full-screen view only.
 	if( RI.rvp.viewport[0] != 0 || RI.rvp.viewport[1] != 0 ||
 		RI.rvp.viewport[2] != gpGlobals->width ||
 		RI.rvp.viewport[3] != gpGlobals->height )
@@ -1585,10 +1608,8 @@ void GL_ApplyClassicDOF( void )
 
 	level = bound( 0.0f, r_classic_dof_level.value, 10.0f );
 	levelIndex = (int)floorf( level );
-	path = r_classic_dof_path.value >= 0.5f ? 1 : 0;
-	passCount = path ? 4 : levelPasses[levelIndex];
-
-	if( passCount <= 0 )
+	tablePasses = levelPasses[levelIndex];
+	if( level <= 0.0f )
 		return;
 
 	baseDepth = bound( 0.0f, r_classic_dof_depth.value, 65536.0f );
@@ -1597,8 +1618,7 @@ void GL_ApplyClassicDOF( void )
 	offsetXScale = (float)width / 640.0f;
 	offsetYScale = (float)height / 448.0f;
 
-	// Save state before the copy. The quad fallback changes matrices and
-	// fixed-function state, while the framebuffer-blit path does not.
+	// Save the caller's GL state before either framebuffer copy path.
 	pglGetIntegerv( GL_MATRIX_MODE, &oldMatrixMode );
 	pglGetIntegerv( GL_VIEWPORT, oldViewport );
 	pglGetIntegerv( GL_DEPTH_FUNC, &oldDepthFunc );
@@ -1616,8 +1636,8 @@ void GL_ApplyClassicDOF( void )
 	GL_SelectTexture( XASH_TEXTURE0 );
 	pglGetTexEnviv( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &oldTextureEnvMode );
 
-	// Resolve multisampled color before sampling it. Its depth buffer remains
-	// attached to the multisampled target and depth-tests the overlay copies.
+	// Resolve multisampled color for sampling. Keep the multisampled depth
+	// attachment as the destination for depth-tested overlay drawing.
 	if( tr.targets.msaa.fbo )
 	{
 		GL_BlitTarget(
@@ -1630,11 +1650,10 @@ void GL_ApplyClassicDOF( void )
 		outputFBO = scene->fbo;
 	}
 
+	// Preserve the unmodified scene as the source for the first four copies.
 	if( GL_Support( GL_FRAMEBUFFER_BLIT_EXT ))
 	{
-		GL_BlitTarget(
-			scene, source->fbo,
-			0, 0, width, height, GL_NEAREST );
+		GL_BlitTarget( scene, source->fbo, 0, 0, width, height, GL_NEAREST );
 	}
 	else
 	{
@@ -1643,7 +1662,6 @@ void GL_ApplyClassicDOF( void )
 	}
 
 	pglBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
-
 	pglViewport( 0, 0, width, height );
 	Matrix4x4_CreateOrtho( postProjection, 0, width, height, 0, -99999, 99999 );
 	pglMatrixMode( GL_PROJECTION );
@@ -1663,59 +1681,96 @@ void GL_ApplyClassicDOF( void )
 	pglDisable( GL_ALPHA_TEST );
 	pglDisable( GL_FOG );
 	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
-
 	if( GL_Support( GL_SHADER_OBJECTS_EXT ))
 		pglUseProgramObjectARB( 0 );
 
+	// Section one: four fixed diagonal copies at AlphaLevel * 0.33 pixels.
 	GL_Bind( XASH_TEXTURE0, source->texnum );
 	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
 	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
 	pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
 
-	if( path == 0 )
+	for( int i = 0; i < 4; i++ )
 	{
-		for( int i = 0; i < passCount; i++ )
-		{
-			float offset = levelOffsets[levelIndex];
-			float dx = ( i == 0 || i == 3 ) ? -offset : offset;
-			float dy = ( i == 0 || i == 2 ) ? -offset : offset;
-			float depthValue = Q_min( 65536.0f, baseDepth + (float)( i + 1 ) * 100.0f );
+		float offset = level * 0.33f;
+		float dx = ( i == 0 || i == 3 ) ? -offset : offset;
+		float dy = ( i == 0 || i == 2 ) ? -offset : offset;
+		float depthValue = Q_min( 65536.0f, baseDepth + (float)( i + 1 ) * 100.0f );
 
-			GL_DrawClassicDOFOverlay(
-				width, height,
-				dx * offsetXScale, dy * offsetYScale,
-				0.5f, depthValue );
+		GL_DrawClassicDOFOverlay(
+			width, height,
+			dx * offsetXScale, dy * offsetYScale,
+			0.5f, depthValue );
+	}
+
+	// The fractional pass is based on a half-resolution copy of the image
+	// after the four initial overlays, not the original unmodified source.
+	if( level > 1.0f )
+	{
+		float alpha = bound( 0.0f, ( level - 1.0f ) * 25.0f / 255.0f, 1.0f );
+		float depthValue = Q_min( 65536.0f, baseDepth + 400.0f );
+
+		if( tr.targets.msaa.fbo )
+			GL_BlitTarget(
+				&tr.targets.msaa, scene->fbo,
+				0, 0, scene->width, scene->height, GL_NEAREST );
+
+		if( GL_Support( GL_FRAMEBUFFER_BLIT_EXT ))
+		{
+			GL_BlitTarget(
+				scene, half->fbo,
+				0, 0, half->width, half->height, GL_LINEAR );
 		}
+		else
+		{
+			pglBindFramebuffer( GL_FRAMEBUFFER, half->fbo );
+			GL_DrawTargetQuad(
+				scene, 0, 0, half->width, half->height, GL_LINEAR, 1.0f );
+		}
+
+		pglBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
+		pglViewport( 0, 0, width, height );
+		pglMatrixMode( GL_PROJECTION );
+		GL_LoadMatrix( postProjection );
+		pglMatrixMode( GL_MODELVIEW );
+		GL_LoadMatrix( postModelview );
+
+		GL_Bind( XASH_TEXTURE0, half->texnum );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+		GL_DrawClassicDOFOverlay(
+			width, height,
+			( 0.25f - level * 0.33f ) * offsetXScale,
+			( 0.25f + level * 0.33f ) * offsetYScale,
+			alpha, depthValue );
+
+		tableSourceTexture = half->texnum;
 	}
 	else
 	{
-		float offset = level * 0.33f;
-		float lastDX = -offset;
-		float lastDY = offset;
-		float depthValue = baseDepth;
+		tableSourceTexture = source->texnum;
+	}
 
-		for( int i = 0; i < 4; i++ )
+	// Section two: original level table chooses the offset and pass count.
+	if( tablePasses > 0 )
+	{
+		float depthValue = baseDepth;
+		float offset = levelOffsets[levelIndex];
+
+		GL_Bind( XASH_TEXTURE0, tableSourceTexture );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+
+		for( int i = 0; i < tablePasses; i++ )
 		{
 			float dx = ( i == 0 || i == 3 ) ? -offset : offset;
 			float dy = ( i == 0 || i == 2 ) ? -offset : offset;
 			depthValue = Q_min( 65536.0f, depthValue + 100.0f );
-			lastDX = dx;
-			lastDY = dy;
 
 			GL_DrawClassicDOFOverlay(
 				width, height,
 				dx * offsetXScale, dy * offsetYScale,
 				0.5f, depthValue );
-		}
-
-		if( level > 1.0f )
-		{
-			float alpha = bound( 0.0f, ( level - 1.0f ) * 25.0f / 255.0f, 1.0f );
-			GL_DrawClassicDOFOverlay(
-				width, height,
-				( 0.25f + lastDX ) * offsetXScale,
-				( 0.25f + lastDY ) * offsetYScale,
-				alpha, depthValue );
 		}
 	}
 
@@ -1746,7 +1801,6 @@ void GL_ApplyClassicDOF( void )
 
 	glState.sceneTargetDrawn = true;
 }
-
 
 /*
 ================
