@@ -1735,6 +1735,20 @@ void GL_ApplyClassicDOF( void )
 		pglMatrixMode( GL_MODELVIEW );
 		GL_LoadMatrix( postModelview );
 
+		// The textured-quad copy fallback disables depth testing and blending.
+		// Re-establish the compositor state before drawing the fractional pass.
+		GL_Cull( GL_NONE );
+		pglDisable( GL_SCISSOR_TEST );
+		pglDisable( GL_STENCIL_TEST );
+		pglEnable( GL_DEPTH_TEST );
+		pglDepthFunc( GL_LEQUAL );
+		pglDepthMask( GL_FALSE );
+		pglEnable( GL_BLEND );
+		pglBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
+		pglDisable( GL_ALPHA_TEST );
+		pglDisable( GL_FOG );
+		pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+
 		GL_Bind( XASH_TEXTURE0, half->texnum );
 		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
 		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
