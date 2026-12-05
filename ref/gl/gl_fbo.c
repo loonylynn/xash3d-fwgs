@@ -38,7 +38,6 @@ static void GL_FreeTemporalResources( void );
 static void GL_FreeClassicDOFResources( void );
 static qboolean GL_EnsureClassicDOFSource( int width, int height );
 static void GL_TemporalDebugDrainErrors( const char *stage, unsigned int stageBit );
-static void GL_ClassicDOFCheckErrors( const char *stage, unsigned int stageBit );
 
 static void GL_FreeRenderTarget( gl_rendertarget_t *target )
 {
@@ -1531,10 +1530,8 @@ static void GL_DrawClassicDOFOverlay(
 	float depth = bound( 0.0f, depthValue, 65536.0f ) / 65536.0f;
 
 	pglDepthRange( depth, depth );
-	GL_ClassicDOFCheckErrors( "overlay depth-range", 1u << 23 );
 
 	pglColor4f( 1.0f, 1.0f, 1.0f, bound( 0.0f, alpha, 1.0f ));
-	GL_ClassicDOFCheckErrors( "overlay color", 1u << 24 );
 
 	pglBegin( GL_QUADS );
 		pglTexCoord2f( 0.0f, 1.0f );
@@ -1549,39 +1546,6 @@ static void GL_DrawClassicDOFOverlay(
 		pglTexCoord2f( 0.0f, 0.0f );
 		pglVertex2f( offsetX, height + offsetY );
 	pglEnd();
-	GL_ClassicDOFCheckErrors( "overlay quad submission", 1u << 25 );
-}
-
-
-/*
-================
-GL_ClassicDOFCheckErrors
-
-Temporary staged diagnostics used to identify the first invalid GL operation
-inside the classic screen-space blur pass. Each failing stage is reported once.
-================
-*/
-static void GL_ClassicDOFCheckErrors( const char *stage, unsigned int stageBit )
-{
-	static unsigned int reportedStages;
-	GLenum error;
-	GLenum firstError = GL_NO_ERROR;
-	int drained = 0;
-
-	while( drained < 32 && ( error = pglGetError() ) != GL_NO_ERROR )
-	{
-		if( firstError == GL_NO_ERROR )
-			firstError = error;
-		drained++;
-	}
-
-	if( firstError != GL_NO_ERROR && !( reportedStages & stageBit ))
-	{
-		reportedStages |= stageBit;
-		gEngfuncs.Con_Printf(
-			S_WARN "Classic DOF GL error after %s: %s (0x%x), drained=%d\n",
-			stage, GL_ErrorString( firstError ), (unsigned int)firstError, drained );
-	}
 }
 
 
@@ -1643,7 +1607,6 @@ void GL_ApplyClassicDOF( void )
 	if( level <= 0.0f )
 		return;
 
-	GL_ClassicDOFCheckErrors( "pass entry", 1u << 0 );
 
 	baseDepth = bound( 0.0f, r_classic_dof_depth.value, 65536.0f );
 	width = source->width;
@@ -1668,7 +1631,6 @@ void GL_ApplyClassicDOF( void )
 
 	GL_SelectTexture( XASH_TEXTURE0 );
 	pglGetTexEnviv( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &oldTextureEnvMode );
-	GL_ClassicDOFCheckErrors( "GL state capture", 1u << 1 );
 
 	// Resolve multisampled color for sampling. Keep the multisampled depth
 	// attachment as the destination for depth-tested overlay drawing.
@@ -1694,7 +1656,6 @@ void GL_ApplyClassicDOF( void )
 		pglBindFramebuffer( GL_FRAMEBUFFER, source->fbo );
 		GL_DrawTargetQuad( scene, 0, 0, width, height, GL_NEAREST, 1.0f );
 	}
-	GL_ClassicDOFCheckErrors( "scene-to-source capture", 1u << 2 );
 
 	pglBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
 	pglViewport( 0, 0, width, height );
@@ -1704,7 +1665,6 @@ void GL_ApplyClassicDOF( void )
 	Matrix4x4_LoadIdentity( postModelview );
 	pglMatrixMode( GL_MODELVIEW );
 	GL_LoadMatrix( postModelview );
-	GL_ClassicDOFCheckErrors( "output framebuffer and matrices", 1u << 3 );
 
 	GL_Cull( GL_NONE );
 	pglDisable( GL_SCISSOR_TEST );
@@ -1727,15 +1687,12 @@ void GL_ApplyClassicDOF( void )
 	if( GL_Support( GL_SHADER_OBJECTS_EXT ))
 		pglUseProgramObjectARB( 0 );
 #endif
-	GL_ClassicDOFCheckErrors( "compositor state setup", 1u << 4 );
 
 	// Section one: four fixed diagonal copies at AlphaLevel * 0.33 pixels.
 	GL_Bind( XASH_TEXTURE0, source->texnum );
-	GL_ClassicDOFCheckErrors( "source texture bind", 1u << 5 );
 	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
 	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
 	pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
-	GL_ClassicDOFCheckErrors( "source texture parameters", 1u << 6 );
 
 	for( int i = 0; i < 4; i++ )
 	{
@@ -1748,7 +1705,6 @@ void GL_ApplyClassicDOF( void )
 			width, height,
 			dx * offsetXScale, dy * offsetYScale,
 			0.5f, depthValue );
-		GL_ClassicDOFCheckErrors( "initial directional overlay", 1u << ( 7 + i ));
 	}
 
 	// The fractional pass is based on a half-resolution copy of the image
@@ -1775,7 +1731,6 @@ void GL_ApplyClassicDOF( void )
 			GL_DrawTargetQuad(
 				scene, 0, 0, half->width, half->height, GL_LINEAR, 1.0f );
 		}
-		GL_ClassicDOFCheckErrors( "half-resolution source capture", 1u << 11 );
 
 		pglBindFramebuffer( GL_FRAMEBUFFER, outputFBO );
 		pglViewport( 0, 0, width, height );
@@ -1797,19 +1752,15 @@ void GL_ApplyClassicDOF( void )
 		pglDisable( GL_ALPHA_TEST );
 		pglDisable( GL_FOG );
 		pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
-		GL_ClassicDOFCheckErrors( "fractional overlay state setup", 1u << 12 );
 
 		GL_Bind( XASH_TEXTURE0, half->texnum );
-		GL_ClassicDOFCheckErrors( "half-resolution texture bind", 1u << 13 );
 		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
 		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
-		GL_ClassicDOFCheckErrors( "half-resolution texture parameters", 1u << 14 );
 		GL_DrawClassicDOFOverlay(
 			width, height,
 			( 0.25f - level * 0.33f ) * offsetXScale,
 			( 0.25f + level * 0.33f ) * offsetYScale,
 			alpha, depthValue );
-		GL_ClassicDOFCheckErrors( "fractional overlay draw", 1u << 15 );
 
 		tableSourceTexture = half->texnum;
 	}
@@ -1825,10 +1776,8 @@ void GL_ApplyClassicDOF( void )
 		float offset = levelOffsets[levelIndex];
 
 		GL_Bind( XASH_TEXTURE0, tableSourceTexture );
-		GL_ClassicDOFCheckErrors( "intensity-table texture bind", 1u << 16 );
 		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
 		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
-		GL_ClassicDOFCheckErrors( "intensity-table texture parameters", 1u << 17 );
 
 		for( int i = 0; i < tablePasses; i++ )
 		{
@@ -1840,7 +1789,6 @@ void GL_ApplyClassicDOF( void )
 				width, height,
 				dx * offsetXScale, dy * offsetYScale,
 				0.5f, depthValue );
-			GL_ClassicDOFCheckErrors( "intensity-table overlay", 1u << ( 18 + i ));
 		}
 	}
 
@@ -1868,7 +1816,6 @@ void GL_ApplyClassicDOF( void )
 	if( oldFog ) pglEnable( GL_FOG ); else pglDisable( GL_FOG );
 	if( oldStencil ) pglEnable( GL_STENCIL_TEST ); else pglDisable( GL_STENCIL_TEST );
 	if( oldScissor ) pglEnable( GL_SCISSOR_TEST ); else pglDisable( GL_SCISSOR_TEST );
-	GL_ClassicDOFCheckErrors( "GL state restoration", 1u << 22 );
 
 	glState.sceneTargetDrawn = true;
 }
