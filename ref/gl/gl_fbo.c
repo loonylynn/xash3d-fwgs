@@ -380,7 +380,7 @@ static qboolean GL_EnsureClassicDOFSource( int width, int height )
 	{
 		tr.targets.classic_dof_failed = true;
 		gEngfuncs.Con_Printf(
-			S_WARN "Depth-tested blur: couldn't create source target\\n" );
+			S_WARN "Depth-tested blur: couldn't create source target\n" );
 		return false;
 	}
 
