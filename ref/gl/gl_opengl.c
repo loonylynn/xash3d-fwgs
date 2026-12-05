@@ -46,6 +46,8 @@ CVAR_DEFINE_AUTO( r_temporal_feedback, "0", 0, "temporal frame-feedback strength
 CVAR_DEFINE_AUTO( r_classic_dof, "1", FCVAR_GLCONFIG, "enable depth-tested screen-space blur" );
 CVAR_DEFINE_AUTO( r_classic_dof_level, "1", FCVAR_GLCONFIG, "blur intensity level (0 to 10)" );
 CVAR_DEFINE_AUTO( r_classic_dof_depth, "64900", FCVAR_GLCONFIG, "depth threshold in 16-bit depth units (0 to 65536)" );
+CVAR_DEFINE_AUTO( r_film_grain, "0", FCVAR_GLCONFIG, "enable animated monochrome film grain" );
+CVAR_DEFINE_AUTO( r_film_grain_strength, "0.18", FCVAR_GLCONFIG, "film grain intensity (0 to 1)" );
 
 
 gl_globals_t	tr;
@@ -1270,6 +1272,8 @@ static void GL_InitCommands( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_classic_dof );
 	gEngfuncs.Cvar_RegisterVariable( &r_classic_dof_level );
 	gEngfuncs.Cvar_RegisterVariable( &r_classic_dof_depth );
+	gEngfuncs.Cvar_RegisterVariable( &r_film_grain );
+	gEngfuncs.Cvar_RegisterVariable( &r_film_grain_strength );
 
 	gEngfuncs.Cvar_RegisterVariable( &gl_extensions );
 	gEngfuncs.Cvar_RegisterVariable( &gl_3point );
