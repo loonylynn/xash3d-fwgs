@@ -184,9 +184,8 @@
 "    vec3 linearColor = FilmGrainDecodeSRGB(sceneColor.rgb);\n"
 "    linearColor = clamp(linearColor * transmission, 0.0, 1.0);\n"
 "    vec3 outputColor = FilmGrainEncodeSRGB(linearColor);\n"
+"    /* Treat the legacy RGBA8 scene values as sRGB-like for this pass. */\n"
 "    oFragColor = vec4(outputColor, sceneColor.a);\n"
-"    return;\n"
-
 "    return;\n"
 "#endif\n"
 "#if ATTR_COLOR\n"
