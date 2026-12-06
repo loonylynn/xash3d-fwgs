@@ -129,6 +129,8 @@ CVAR_DEFINE_AUTO( r_studio_builtin_renderer, "1", 0, "use built-in studio model 
 CVAR_DEFINE_AUTO( r_studio_ambient_budget, "12", FCVAR_GLCONFIG, "maximum directional lightmap rays used by studio ambient sampling per frame" );
 CVAR_DEFINE_AUTO( r_studio_ambient_far_dist, "2048", FCVAR_GLCONFIG, "distance beyond which studio ambient sampling uses one downward light sample" );
 CVAR_DEFINE_AUTO( r_studio_ambient_static_interval, "2.0", FCVAR_GLCONFIG, "refresh interval for stationary studio ambient caches" );
+CVAR_DEFINE_AUTO( r_studio_ambient_spatial_cache, "1", FCVAR_GLCONFIG, "reuse nearby BSP-derived studio ambient direction samples" );
+CVAR_DEFINE_AUTO( r_studio_ambient_spatial_dist, "128", FCVAR_GLCONFIG, "maximum distance for shared studio ambient spatial samples" );
 CVAR_DEFINE_AUTO( r_studio_lighting_debug, "0", FCVAR_CHEAT, "draw studio ambient sample rays and print scheduler statistics" );
 CVAR_DEFINE_AUTO( r_studio_lighting_debug_entity, "-1", FCVAR_CHEAT, "entity index for per-draw studio lighting diagnostics (-1 for all)" );
 CVAR_DEFINE_AUTO( r_studio_lighting_debug_model, "", FCVAR_CHEAT, "case-insensitive model-name substring filter for studio lighting diagnostics" );
@@ -166,6 +168,10 @@ static int g_nFaceFlags, g_nForceFaceFlags;
 #define STUDIO_AMBIENT_CACHE_COUNT      (MAX_EDICTS + 1)
 #define STUDIO_AMBIENT_VISIBLE_COUNT    (MAX_VISIBLE_PACKET * 2 + 1)
 #define STUDIO_AMBIENT_TOPK_MAX         64
+#define STUDIO_AMBIENT_SPATIAL_CACHE_COUNT 512
+#define STUDIO_AMBIENT_SPATIAL_NEAREST   4
+#define STUDIO_AMBIENT_SPATIAL_MERGE_DIST 24.0f
+#define STUDIO_AMBIENT_SPATIAL_ANIMATED_TTL 0.25f
 #define STUDIO_AMBIENT_AXES             6
 #define STUDIO_AMBIENT_VALID            BIT( 0 )
 #define STUDIO_AMBIENT_ANIMATED         BIT( 1 )
@@ -203,6 +209,7 @@ typedef struct cached_ambient_cube_s
 	int modelIndex;
 	int nextAxis;
 	uint validMask;
+	uint spatialMask;
 	uint animatedMask;
 	uint sampledAxisMask;
 	uint flags;
@@ -211,6 +218,19 @@ typedef struct cached_ambient_cube_s
 	qboolean fallbackValid;
 	qboolean fallbackAnimated;
 } cached_ambient_cube_t;
+
+typedef struct studio_ambient_spatial_sample_s
+{
+	vec3_t origin;
+	vec3_t color;
+	mleaf_t *leaf;
+	model_t *worldModel;
+	double sampleTime;
+	double lastUsedTime;
+	int axis;
+	qboolean animated;
+	qboolean used;
+} studio_ambient_spatial_sample_t;
 
 typedef struct studio_ambient_candidate_s
 {
@@ -240,6 +260,7 @@ static const vec3_t g_studioAmbientDirections[STUDIO_AMBIENT_AXES] =
 };
 
 static cached_ambient_cube_t g_studioAmbientCache[STUDIO_AMBIENT_CACHE_COUNT];
+static studio_ambient_spatial_sample_t g_studioAmbientSpatialCache[STUDIO_AMBIENT_SPATIAL_CACHE_COUNT];
 static studio_ambient_candidate_t g_studioAmbientVisible[STUDIO_AMBIENT_VISIBLE_COUNT];
 static int g_studioAmbientVisibleCount;
 static int g_studioAmbientTested;
@@ -248,6 +269,9 @@ static int g_studioAmbientStaticSkipped;
 static int g_studioAmbientFarLod;
 static int g_studioAmbientTraces;
 static int g_studioAmbientSampled;
+static int g_studioAmbientSpatialHits;
+static int g_studioAmbientSpatialStores;
+static int g_studioAmbientSpatialEntries;
 static qboolean g_studioAmbientCollecting;
 static double g_studioAmbientNow;
 static double g_studioLightingLastDumpTime[STUDIO_AMBIENT_CACHE_COUNT];
@@ -482,6 +506,7 @@ static void R_StudioAmbientPointCube( cached_ambient_cube_t *cache, const vec3_t
 		VectorClear( cache->fallbackColor );
 		VectorClear( cache->fallbackOrigin );
 		cache->validMask = 0;
+		cache->spatialMask = 0;
 		cache->animatedMask = 0;
 		cache->sampledAxisMask = 0;
 		cache->flags &= ~( STUDIO_AMBIENT_VALID | STUDIO_AMBIENT_ANIMATED |
@@ -497,6 +522,7 @@ static void R_StudioAmbientPointCube( cached_ambient_cube_t *cache, const vec3_t
 	cache->fallbackValid = true;
 	cache->fallbackAnimated = animated ? true : false;
 	cache->validMask = 0;
+	cache->spatialMask = 0;
 	cache->animatedMask = animated ? STUDIO_AMBIENT_ALL_AXES : 0;
 	cache->sampledAxisMask = 0;
 	cache->flags &= ~STUDIO_AMBIENT_FAR_LOD;
@@ -660,7 +686,7 @@ static void R_StudioAmbientDumpDrawLighting( const cl_entity_t *entity )
 		FBitSet( entity->curstate.effects, EF_INVLIGHT ) ? -8.0f : 8.0f;
 
 	gEngfuncs.Con_Printf(
-		"[studio lighting] draw ent=%d modelindex=%d renderer=%s cube-enabled=%d ambient=%.2f shade=%.2f entity-origin=(%.2f %.2f %.2f) scalar-start=(%.2f %.2f %.2f) lightspot=(%.2f %.2f %.2f) lightvec=(%.3f %.3f %.3f) lightcolor=(%.3f %.3f %.3f) local-lights=%d cube-valid=%d valid-mask=0x%02x sampled-mask=0x%02x animated-mask=0x%02x flags=0x%02x sample-origin=(%.2f %.2f %.2f) fallback-valid=%d fallback-origin=(%.2f %.2f %.2f) fallback-linear=(%.4f %.4f %.4f).\n",
+		"[studio lighting] draw ent=%d modelindex=%d renderer=%s cube-enabled=%d ambient=%.2f shade=%.2f entity-origin=(%.2f %.2f %.2f) scalar-start=(%.2f %.2f %.2f) lightspot=(%.2f %.2f %.2f) lightvec=(%.3f %.3f %.3f) lightcolor=(%.3f %.3f %.3f) local-lights=%d cube-valid=%d valid-mask=0x%02x spatial-mask=0x%02x sampled-mask=0x%02x animated-mask=0x%02x flags=0x%02x sample-origin=(%.2f %.2f %.2f) fallback-valid=%d fallback-origin=(%.2f %.2f %.2f) fallback-linear=(%.4f %.4f %.4f).\n",
 		entity->index,
 		entity->curstate.modelindex,
 		R_StudioRendererName( entity ),
@@ -675,6 +701,7 @@ static void R_StudioAmbientDumpDrawLighting( const cl_entity_t *entity )
 		g_studio.numlocallights,
 		cacheValid ? 1 : 0,
 		(unsigned int)cache->validMask,
+		(unsigned int)cache->spatialMask,
 		(unsigned int)cache->sampledAxisMask,
 		(unsigned int)cache->animatedMask,
 		(unsigned int)cache->flags,
@@ -831,6 +858,7 @@ static void R_StudioAmbientCollect( cl_entity_t *entity )
 		cache->flags &= ~( STUDIO_AMBIENT_VALID | STUDIO_AMBIENT_ANIMATED |
 			STUDIO_AMBIENT_STATIC | STUDIO_AMBIENT_TELEPORT | STUDIO_AMBIENT_FAR_LOD );
 		cache->validMask = 0;
+		cache->spatialMask = 0;
 		cache->animatedMask = 0;
 		cache->sampledAxisMask = 0;
 		cache->nextAxis = 0;
@@ -963,8 +991,231 @@ static void R_StudioAmbientCollect( cl_entity_t *entity )
 		candidate->score *= 0.15f;
 }
 
-static int R_StudioAmbientTraceAxis( cached_ambient_cube_t *cache, int axis, vec3_t color, qboolean *animated )
+static void R_StudioAmbientSpatialStore( const cached_ambient_cube_t *cache, int axis, const vec3_t color, qboolean animated )
 {
+	if( !r_studio_ambient_spatial_cache.value || !tr.worldmodel || !tr.worldmodel->nodes )
+		return;
+
+	mleaf_t *leaf = gEngfuncs.Mod_PointInLeaf( cache->sampleOrigin, tr.worldmodel->nodes, tr.worldmodel );
+	if( !leaf || leaf->contents == CONTENTS_SOLID )
+		return;
+
+	const float mergeDistanceSquared =
+		STUDIO_AMBIENT_SPATIAL_MERGE_DIST * STUDIO_AMBIENT_SPATIAL_MERGE_DIST;
+	float nearestDistanceSquared = mergeDistanceSquared;
+	int selected = -1;
+	int freeSlot = -1;
+	int oldestSlot = -1;
+	double oldestTime = 1.0e30;
+
+	for( int i = 0; i < STUDIO_AMBIENT_SPATIAL_CACHE_COUNT; ++i )
+	{
+		studio_ambient_spatial_sample_t *entry = &g_studioAmbientSpatialCache[i];
+		if( !entry->used )
+		{
+			if( freeSlot < 0 )
+				freeSlot = i;
+			continue;
+		}
+
+		if( entry->lastUsedTime < oldestTime )
+		{
+			oldestTime = entry->lastUsedTime;
+			oldestSlot = i;
+		}
+
+		if( entry->worldModel != tr.worldmodel || entry->leaf != leaf || entry->axis != axis )
+			continue;
+
+		vec3_t delta;
+		VectorSubtract( cache->sampleOrigin, entry->origin, delta );
+		const float distanceSquared = DotProduct( delta, delta );
+		if( distanceSquared <= nearestDistanceSquared )
+		{
+			nearestDistanceSquared = distanceSquared;
+			selected = i;
+		}
+	}
+
+	if( selected < 0 )
+	{
+		selected = freeSlot >= 0 ? freeSlot : oldestSlot;
+		if( selected < 0 )
+			return;
+		if( !g_studioAmbientSpatialCache[selected].used )
+			g_studioAmbientSpatialEntries++;
+	}
+
+	studio_ambient_spatial_sample_t *entry = &g_studioAmbientSpatialCache[selected];
+	VectorCopy( cache->sampleOrigin, entry->origin );
+	VectorCopy( color, entry->color );
+	entry->leaf = leaf;
+	entry->worldModel = tr.worldmodel;
+	entry->sampleTime = g_studioAmbientNow;
+	entry->lastUsedTime = g_studioAmbientNow;
+	entry->axis = axis;
+	entry->animated = animated ? true : false;
+	entry->used = true;
+	g_studioAmbientSpatialStores++;
+}
+
+static qboolean R_StudioAmbientSpatialLookup( const cached_ambient_cube_t *cache, int axis, vec3_t color, qboolean *animated )
+{
+	if( animated )
+		*animated = false;
+	if( !r_studio_ambient_spatial_cache.value || !tr.worldmodel || !tr.worldmodel->nodes )
+		return false;
+
+	const float maximumDistance = Q_max( r_studio_ambient_spatial_dist.value, 0.0f );
+	if( maximumDistance <= 0.0f )
+		return false;
+
+	mleaf_t *leaf = gEngfuncs.Mod_PointInLeaf( cache->sampleOrigin, tr.worldmodel->nodes, tr.worldmodel );
+	if( !leaf || leaf->contents == CONTENTS_SOLID )
+		return false;
+
+	int bestIndex[STUDIO_AMBIENT_SPATIAL_NEAREST];
+	float bestDistanceSquared[STUDIO_AMBIENT_SPATIAL_NEAREST];
+	for( int i = 0; i < STUDIO_AMBIENT_SPATIAL_NEAREST; ++i )
+	{
+		bestIndex[i] = -1;
+		bestDistanceSquared[i] = 1.0e30f;
+	}
+
+	const float maximumDistanceSquared = maximumDistance * maximumDistance;
+	const float staticAgeLimit = Q_max( 2.0f, r_studio_ambient_static_interval.value * 3.0f );
+
+	for( int i = 0; i < STUDIO_AMBIENT_SPATIAL_CACHE_COUNT; ++i )
+	{
+		studio_ambient_spatial_sample_t *entry = &g_studioAmbientSpatialCache[i];
+		if( !entry->used || entry->worldModel != tr.worldmodel ||
+			entry->leaf != leaf || entry->axis != axis )
+			continue;
+
+		const double age = g_studioAmbientNow - entry->sampleTime;
+		const double ageLimit = entry->animated ?
+			STUDIO_AMBIENT_SPATIAL_ANIMATED_TTL : staticAgeLimit;
+		if( age < 0.0 || age > ageLimit )
+			continue;
+
+		vec3_t delta;
+		VectorSubtract( cache->sampleOrigin, entry->origin, delta );
+		const float distanceSquared = DotProduct( delta, delta );
+		if( distanceSquared > maximumDistanceSquared )
+			continue;
+
+		for( int slot = 0; slot < STUDIO_AMBIENT_SPATIAL_NEAREST; ++slot )
+		{
+			if( distanceSquared >= bestDistanceSquared[slot] )
+				continue;
+
+			for( int move = STUDIO_AMBIENT_SPATIAL_NEAREST - 1; move > slot; --move )
+			{
+				bestIndex[move] = bestIndex[move - 1];
+				bestDistanceSquared[move] = bestDistanceSquared[move - 1];
+			}
+			bestIndex[slot] = i;
+			bestDistanceSquared[slot] = distanceSquared;
+			break;
+		}
+	}
+
+	if( bestIndex[0] < 0 )
+		return false;
+
+	if( bestDistanceSquared[0] <= 1.0f )
+	{
+		studio_ambient_spatial_sample_t *entry = &g_studioAmbientSpatialCache[bestIndex[0]];
+		VectorCopy( entry->color, color );
+		if( animated )
+			*animated = entry->animated;
+		entry->lastUsedTime = g_studioAmbientNow;
+		g_studioAmbientSpatialHits++;
+		return true;
+	}
+
+	vec3_t accumulated = { 0.0f, 0.0f, 0.0f };
+	float totalWeight = 0.0f;
+	qboolean hasAnimatedSample = false;
+	for( int slot = 0; slot < STUDIO_AMBIENT_SPATIAL_NEAREST; ++slot )
+	{
+		if( bestIndex[slot] < 0 )
+			break;
+
+		studio_ambient_spatial_sample_t *entry = &g_studioAmbientSpatialCache[bestIndex[slot]];
+		const float weight = 1.0f / ( bestDistanceSquared[slot] + 16.0f );
+		for( int channel = 0; channel < 3; ++channel )
+			accumulated[channel] += entry->color[channel] * weight;
+		totalWeight += weight;
+		hasAnimatedSample = hasAnimatedSample || entry->animated;
+		entry->lastUsedTime = g_studioAmbientNow;
+	}
+
+	if( totalWeight <= 0.0f )
+		return false;
+
+	VectorScale( accumulated, 1.0f / totalWeight, color );
+	if( animated )
+		*animated = hasAnimatedSample;
+	g_studioAmbientSpatialHits++;
+	return true;
+}
+
+static int R_StudioAmbientTraceAxis( cached_ambient_cube_t *cache, int axis, vec3_t color, qboolean *animated, qboolean *traced )
+{
+	if( animated )
+		*animated = false;
+	if( traced )
+		*traced = false;
+
+	if( R_StudioAmbientSpatialLookup( cache, axis, color, animated ))
+		return 3; // interpolated from recent, same-leaf BSP samples
+
+	vec3_t start;
+	VectorMA( cache->sampleOrigin, cache->rayOffset, g_studioAmbientDirections[axis], start );
+
+	if( tr.worldmodel && tr.worldmodel->nodes )
+	{
+		mleaf_t *leaf = gEngfuncs.Mod_PointInLeaf( start, tr.worldmodel->nodes, tr.worldmodel );
+		if( leaf && leaf->contents == CONTENTS_SOLID )
+		{
+			vec3_t towardOrigin;
+			VectorSubtract( cache->entityOrigin, start, towardOrigin );
+			float length = VectorNormalizeLength2( towardOrigin, towardOrigin );
+			if( length > 0.0f )
+			{
+				VectorMA( start, Q_min( length, cache->boundsRadius * 0.5f ), towardOrigin, start );
+				leaf = gEngfuncs.Mod_PointInLeaf( start, tr.worldmodel->nodes, tr.worldmodel );
+			}
+			if( leaf && leaf->contents == CONTENTS_SOLID )
+			{
+				qboolean fallbackValid = false;
+				qboolean fallbackAnimated = false;
+				if( traced )
+					*traced = true;
+				colorVec point = R_LightPointEx( cache->sampleOrigin, &fallbackValid, &fallbackAnimated );
+				if( !fallbackValid )
+					return 0;
+				R_StudioAmbientToLinear( point, color );
+				if( animated ) *animated = fallbackAnimated;
+				return 2; // valid point fallback, not a valid directional ray
+			}
+		}
+	}
+
+	colorVec sample;
+	if( traced )
+		*traced = true;
+	if( R_LightSampleDir( start, g_studioAmbientDirections[axis], cache->rayLength, &sample, animated ))
+	{
+		R_StudioAmbientToLinear( sample, color );
+		R_StudioAmbientSpatialStore( cache, axis, color, animated ? *animated : false );
+		return 1;
+	}
+	return 0;
+}
+
+
 	vec3_t start;
 	VectorMA( cache->sampleOrigin, cache->rayOffset, g_studioAmbientDirections[axis], start );
 	if( animated )
@@ -1012,7 +1263,7 @@ static void R_StudioAmbientAverageValid( const cached_ambient_cube_t *cache, int
 	int count = 0;
 	for( int axis = 0; axis < STUDIO_AMBIENT_AXES; axis++ )
 	{
-		if( axis == excludedAxis || !( cache->validMask & BIT( axis )))
+		if( axis == excludedAxis || !( ( cache->validMask | cache->spatialMask ) & BIT( axis )))
 			continue;
 		VectorAdd( average, cache->cube[axis], average );
 		count++;
@@ -1025,11 +1276,12 @@ static void R_StudioAmbientAverageValid( const cached_ambient_cube_t *cache, int
 		VectorClear( average );
 }
 
-static void R_StudioAmbientSampleAxis( cached_ambient_cube_t *cache, int axis, double now, qboolean snap )
+static int R_StudioAmbientSampleAxis( cached_ambient_cube_t *cache, int axis, double now, qboolean snap )
 {
 	vec3_t fresh, target, result;
 	qboolean animated = false;
-	int status = R_StudioAmbientTraceAxis( cache, axis, fresh, &animated );
+	qboolean traced = false;
+	int status = R_StudioAmbientTraceAxis( cache, axis, fresh, &animated, &traced );
 
 	if( status == 2 )
 	{
@@ -1044,6 +1296,17 @@ static void R_StudioAmbientSampleAxis( cached_ambient_cube_t *cache, int axis, d
 	if( status == 1 )
 	{
 		cache->validMask |= BIT( axis );
+		cache->spatialMask &= ~BIT( axis );
+		VectorCopy( fresh, target );
+		if( animated )
+			cache->animatedMask |= BIT( axis );
+		else
+			cache->animatedMask &= ~BIT( axis );
+	}
+	else if( status == 3 )
+	{
+		cache->validMask &= ~BIT( axis );
+		cache->spatialMask |= BIT( axis );
 		VectorCopy( fresh, target );
 		if( animated )
 			cache->animatedMask |= BIT( axis );
@@ -1055,6 +1318,7 @@ static void R_StudioAmbientSampleAxis( cached_ambient_cube_t *cache, int axis, d
 		// The start point was still solid after the inward nudge. Keep the
 		// explicit R_LightPoint fallback for this direction.
 		cache->validMask &= ~BIT( axis );
+		cache->spatialMask &= ~BIT( axis );
 		VectorCopy( fresh, target );
 		if( animated )
 			cache->animatedMask |= BIT( axis );
@@ -1064,6 +1328,7 @@ static void R_StudioAmbientSampleAxis( cached_ambient_cube_t *cache, int axis, d
 	else
 	{
 		cache->validMask &= ~BIT( axis );
+		cache->spatialMask &= ~BIT( axis );
 		R_StudioAmbientAverageValid( cache, axis, target );
 		if( cache->fallbackAnimated )
 			cache->animatedMask |= BIT( axis );
@@ -1078,7 +1343,7 @@ static void R_StudioAmbientSampleAxis( cached_ambient_cube_t *cache, int axis, d
 	cache->axisSampleTime[axis] = now;
 	cache->sampleTime = now;
 	VectorCopy( cache->sampleOrigin, cache->lastSampleOrigin );
-	if( cache->validMask || cache->fallbackValid )
+	if( cache->validMask || cache->spatialMask || cache->fallbackValid )
 		cache->flags |= STUDIO_AMBIENT_VALID;
 	else
 		cache->flags &= ~( STUDIO_AMBIENT_VALID | STUDIO_AMBIENT_STATIC );
@@ -1086,23 +1351,35 @@ static void R_StudioAmbientSampleAxis( cached_ambient_cube_t *cache, int axis, d
 		cache->flags |= STUDIO_AMBIENT_ANIMATED;
 	else
 		cache->flags &= ~STUDIO_AMBIENT_ANIMATED;
+
+	return traced ? 1 : 0;
 }
 
-static void R_StudioAmbientSampleAll( cached_ambient_cube_t *cache, double now, qboolean snap )
+static int R_StudioAmbientSampleAll( cached_ambient_cube_t *cache, double now, qboolean snap )
 {
 	vec3_t fresh[STUDIO_AMBIENT_AXES];
 	int status[STUDIO_AMBIENT_AXES];
 	uint validMask = 0;
+	uint spatialMask = 0;
 	uint fallbackMask = 0;
 	uint animatedMask = 0;
+	int tracesUsed = 0;
 
 	for( int axis = 0; axis < STUDIO_AMBIENT_AXES; axis++ )
 	{
 		qboolean animated = false;
-		status[axis] = R_StudioAmbientTraceAxis( cache, axis, fresh[axis], &animated );
+		qboolean traced = false;
+		status[axis] = R_StudioAmbientTraceAxis( cache, axis, fresh[axis], &animated, &traced );
+		if( traced )
+			tracesUsed++;
 		if( status[axis] == 1 )
 		{
 			validMask |= BIT( axis );
+			if( animated ) animatedMask |= BIT( axis );
+		}
+		else if( status[axis] == 3 )
+		{
+			spatialMask |= BIT( axis );
 			if( animated ) animatedMask |= BIT( axis );
 		}
 		else if( status[axis] == 2 )
@@ -1120,7 +1397,7 @@ static void R_StudioAmbientSampleAll( cached_ambient_cube_t *cache, double now, 
 	int validCount = 0;
 	for( int axis = 0; axis < STUDIO_AMBIENT_AXES; axis++ )
 	{
-		if( validMask & BIT( axis ))
+		if(( validMask | spatialMask ) & BIT( axis ))
 		{
 			VectorAdd( average, fresh[axis], average );
 			validCount++;
@@ -1136,7 +1413,7 @@ static void R_StudioAmbientSampleAll( cached_ambient_cube_t *cache, double now, 
 	for( int axis = 0; axis < STUDIO_AMBIENT_AXES; axis++ )
 	{
 		vec3_t target, result;
-		if( validMask & BIT( axis ))
+		if(( validMask | spatialMask ) & BIT( axis ))
 			VectorCopy( fresh[axis], target );
 		else if( fallbackMask & BIT( axis ))
 			VectorCopy( fresh[axis], target );
@@ -1153,12 +1430,13 @@ static void R_StudioAmbientSampleAll( cached_ambient_cube_t *cache, double now, 
 		cache->axisSampleTime[axis] = now;
 	}
 	cache->validMask = validMask;
+	cache->spatialMask = spatialMask;
 	cache->animatedMask = animatedMask;
 	cache->sampledAxisMask = STUDIO_AMBIENT_ALL_AXES;
 	cache->flags &= ~STUDIO_AMBIENT_FAR_LOD;
 	cache->sampleTime = now;
 	VectorCopy( cache->sampleOrigin, cache->lastSampleOrigin );
-	if( validMask || fallbackMask || cache->fallbackValid )
+	if( validMask || spatialMask || fallbackMask || cache->fallbackValid )
 		cache->flags |= STUDIO_AMBIENT_VALID;
 	else
 		cache->flags &= ~( STUDIO_AMBIENT_VALID | STUDIO_AMBIENT_STATIC );
@@ -1166,11 +1444,15 @@ static void R_StudioAmbientSampleAll( cached_ambient_cube_t *cache, double now, 
 		cache->flags |= STUDIO_AMBIENT_ANIMATED;
 	else
 		cache->flags &= ~STUDIO_AMBIENT_ANIMATED;
+
+	return tracesUsed;
 }
 
 void R_StudioAmbientReset( void )
 {
 	memset( g_studioAmbientCache, 0, sizeof( g_studioAmbientCache ));
+	memset( g_studioAmbientSpatialCache, 0, sizeof( g_studioAmbientSpatialCache ));
+	g_studioAmbientSpatialEntries = 0;
 	memset( g_studioLightingLastDumpTime, 0, sizeof( g_studioLightingLastDumpTime ));
 	memset( g_studioLightingLastDrawDumpTime, 0, sizeof( g_studioLightingLastDrawDumpTime ));
 	memset( g_studioLightingLastSetupDumpTime, 0, sizeof( g_studioLightingLastSetupDumpTime ));
@@ -1181,6 +1463,8 @@ void R_StudioAmbientReset( void )
 	g_studioAmbientFarLod = 0;
 	g_studioAmbientTraces = 0;
 	g_studioAmbientSampled = 0;
+	g_studioAmbientSpatialHits = 0;
+	g_studioAmbientSpatialStores = 0;
 	g_studioAmbientCollecting = false;
 	g_studioAmbientNow = 0.0;
 }
@@ -1194,6 +1478,8 @@ void R_StudioAmbientBeginFrame( void )
 	g_studioAmbientFarLod = 0;
 	g_studioAmbientTraces = 0;
 	g_studioAmbientSampled = 0;
+	g_studioAmbientSpatialHits = 0;
+	g_studioAmbientSpatialStores = 0;
 	g_studioAmbientNow = FBitSet( RI.rvp.flags, RF_DRAW_WORLD ) ? gp_cl->time : gp_host->realtime;
 	g_studioAmbientCollecting = true;
 }
@@ -1326,9 +1612,9 @@ void R_StudioAmbientUpdate( void )
 			g_studioAmbientTraces++;
 			if( budget >= 6 && fullFills < 2 )
 			{
-				R_StudioAmbientSampleAll( cache, g_studioAmbientNow, true );
-				budget -= 6;
-				g_studioAmbientTraces += 6;
+				const int tracesUsed = R_StudioAmbientSampleAll( cache, g_studioAmbientNow, true );
+				budget -= tracesUsed;
+				g_studioAmbientTraces += tracesUsed;
 				fullFills++;
 			}
 			g_studioAmbientSampled++;
@@ -1339,19 +1625,19 @@ void R_StudioAmbientUpdate( void )
 		if(( cache->flags & STUDIO_AMBIENT_STATIC ) &&
 			age >= staticInterval && budget >= 6 && fullFills < 2 )
 		{
-			R_StudioAmbientSampleAll( cache, g_studioAmbientNow, false );
-			budget -= 6;
-			g_studioAmbientTraces += 6;
+			const int tracesUsed = R_StudioAmbientSampleAll( cache, g_studioAmbientNow, false );
+			budget -= tracesUsed;
+			g_studioAmbientTraces += tracesUsed;
 			fullFills++;
 			g_studioAmbientSampled++;
 			continue;
 		}
 
 		int axis = cache->nextAxis;
-		R_StudioAmbientSampleAxis( cache, axis, g_studioAmbientNow, false );
+		const int tracesUsed = R_StudioAmbientSampleAxis( cache, axis, g_studioAmbientNow, false );
 		cache->nextAxis = ( axis + 1 ) % STUDIO_AMBIENT_AXES;
-		budget--;
-		g_studioAmbientTraces++;
+		budget -= tracesUsed;
+		g_studioAmbientTraces += tracesUsed;
 		g_studioAmbientSampled++;
 	}
 
@@ -1359,14 +1645,17 @@ void R_StudioAmbientUpdate( void )
 	if( r_studio_lighting_debug.value )
 	{
 		gEngfuncs.Con_Printf(
-			"[studio ambient] traces %d/%d, visible %d, culled %d, static-skipped %d, far-LOD %d, sampled %d\n",
+			"[studio ambient] traces %d/%d, visible %d, culled %d, static-skipped %d, far-LOD %d, sampled %d, spatial-hits %d, spatial-stores %d, spatial-entries %d\n",
 			g_studioAmbientTraces,
 			(int)r_studio_ambient_budget.value,
 			g_studioAmbientVisibleCount,
 			g_studioAmbientCulled,
 			g_studioAmbientStaticSkipped,
 			g_studioAmbientFarLod,
-			g_studioAmbientSampled
+			g_studioAmbientSampled,
+			g_studioAmbientSpatialHits,
+			g_studioAmbientSpatialStores,
+			g_studioAmbientSpatialEntries
 		);
 		R_StudioAmbientDrawDebug();
 	}
