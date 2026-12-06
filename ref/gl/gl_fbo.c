@@ -36,9 +36,8 @@ static GLint s_temporalLocDepthTolerance = -1;
 
 #define TEMPORAL_VIEWMODEL_STENCIL_BIT 0x01u
 
-static qboolean s_filmGrainFailed;
-
 #if XASH_GL_STATIC
+static qboolean s_filmGrainFailed;
 static GLuint s_filmGrainProgram;
 static GLint s_filmGrainLocStrength = -1;
 static GLint s_filmGrainLocFrame = -1;
@@ -1604,10 +1603,10 @@ static const char s_filmGrainFragmentShader[] =
 	"void main()\n"
 	"{\n"
 	"    vec2 pixel = floor( gl_FragCoord.xy );\n"
-	"    float frame = mod( uFilmGrainFrame, 4096.0 );\n"
-	"    float fine = FilmGrainGaussian( pixel, vec2( frame * 17.0, frame * 59.0 ));\n"
-	"    float medium = ( FilmGrainValueNoise( pixel * 0.25, vec2( frame * 7.0, frame * 31.0 )) - 0.5 ) * 3.4641016;\n"
-	"    float coarse = ( FilmGrainValueNoise( pixel * 0.0625, vec2( frame * 13.0, frame * 23.0 )) - 0.5 ) * 3.4641016;\n"
+	"    float frame = mod( uFilmGrainFrame, 256.0 );\n"
+	"    float fine = FilmGrainGaussian( pixel, vec2( frame * 7.0, frame * 11.0 ));\n"
+	"    float medium = ( FilmGrainValueNoise( pixel * 0.25, vec2( frame * 3.0, frame * 5.0 )) - 0.5 ) * 3.4641016;\n"
+	"    float coarse = ( FilmGrainValueNoise( pixel * 0.0625, vec2( frame * 13.0, frame * 17.0 )) - 0.5 ) * 3.4641016;\n"
 	"    float noise = fine * 0.90 + medium * 0.30 + coarse * 0.15;\n"
 	"    float grain = 0.5 + noise * ( 18.0 / 255.0 ) * uFilmGrainStrength;\n"
 	"    gl_FragColor = vec4( grain, grain, grain, 1.0 );\n"
@@ -1743,8 +1742,8 @@ static void GL_FreeFilmGrainResources( void )
 	s_filmGrainProgram = 0;
 	s_filmGrainLocStrength = -1;
 	s_filmGrainLocFrame = -1;
-#endif
 	s_filmGrainFailed = false;
+#endif
 }
 
 
