@@ -1072,15 +1072,16 @@ Flush pending geometry before changing the shader variant, so the shim's
 program cache remains synchronized.
 ================
 */
-void GL2_SetFilmGrainEffect( qboolean enabled, float strength, float frame )
+qboolean GL2_SetFilmGrainEffect( qboolean enabled, float strength, float frame )
 {
 	if( !gl2wrap_init )
-		return;
+		return false;
 
 	GL2_FlushPrims();
 	gl2wrap.film_grain = enabled;
 	gl2wrap.film_grain_strength = bound( 0.0f, strength, 1.0f );
 	gl2wrap.film_grain_frame = frame;
+	return true;
 }
 
 
