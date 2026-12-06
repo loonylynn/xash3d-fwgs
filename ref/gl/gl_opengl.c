@@ -1275,6 +1275,7 @@ static void GL_InitCommands( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_classic_dof_depth );
 	gEngfuncs.Cvar_RegisterVariable( &r_film_grain );
 	gEngfuncs.Cvar_RegisterVariable( &r_film_grain_strength );
+	gEngfuncs.Cvar_RegisterVariable( &r_film_grain_softness );
 
 	gEngfuncs.Cvar_RegisterVariable( &gl_extensions );
 	gEngfuncs.Cvar_RegisterVariable( &gl_3point );
