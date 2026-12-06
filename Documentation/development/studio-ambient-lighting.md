@@ -78,7 +78,7 @@ linear space and blended with a time-based exponential interpolation.
 
 | Cvar | Default | Purpose |
 |---|---:|---|
-| `r_studio_ambient_budget` | `12` | Maximum logical BSP light traces per rendered frame |
+| `r_studio_ambient_budget` | `12` | Maximum actual BSP light traces used for studio ambient sampling per rendered frame |
 | `r_studio_ambient_far_dist` | `2048` | Distance beyond which one point sample is used for all six axes |
 | `r_studio_ambient_static_interval` | `2.0` | Minimum refresh interval for completed stationary caches |
 | `r_studio_ambient_spatial_cache` | `1` | Enable reuse of recent BSP-derived direction samples between nearby studio entities |
