@@ -91,10 +91,15 @@ chest bone when available. If none of those names exist, the existing bounds
 center remains the safe fallback.
 
 The pose anchor is captured in `R_StudioSaveBones`, after the renderer has
-built the interpolated bone transforms. It is retained in the entity's ambient
-cache and reused on the next frame's collection pass, so the earlier bounds
-center does not overwrite it. The same anchor is used as the inward target when
-a directional sample ray begins inside solid geometry.
+built the interpolated bone transforms. It is stored both as a world-space
+position and as an offset in entity-local space. On each collection pass, the
+local offset is transformed by the current entity matrix before sampling. This
+is important for client-owned ragdolls: their physics updates the entity
+transform every frame, but their bone matrices do not pass through this
+renderer-owned `R_StudioSaveBones` path. Reconstructing the anchor from the
+current transform prevents the sampler from remaining at the position where
+the ragdoll first entered the client-ragdoll renderer. The entity root remains
+the inward target when a directional sample ray begins inside solid geometry.
 
 Pose changes already detected by the bone-transform hash now update the
 scheduler's candidate distance and priority. Large anchor jumps mark the cache
