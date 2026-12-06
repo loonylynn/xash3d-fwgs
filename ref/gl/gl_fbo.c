@@ -1654,6 +1654,9 @@ static qboolean GL_UpdateFilmGrainTexture( float strength )
 	int flags = TF_NOMIPMAP | TF_LUMINANCE;
 	int texnum;
 
+	if( !seed )
+		seed = 0xa341316cu;
+
 	if( s_filmGrainFailed )
 		return false;
 
