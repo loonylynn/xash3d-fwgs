@@ -35,7 +35,7 @@ Limitations:
 #if !XASH_GL_STATIC
 #include "gl2_shim.h"
 
-#define MAX_SHADERLEN 4096
+#define MAX_SHADERLEN 8192
 // increase this when adding more attributes
 #define MAX_PROGS 32
 // must be LESS GL2_MAX_VERTS
@@ -56,6 +56,7 @@ enum gl2wrap_flag_e
 	GL2_FLAG_ALPHA_TEST = GL2_ATTR_MAX, // 16
 	GL2_FLAG_FOG,                       // 32
 	GL2_FLAG_NORMAL,                    // 64
+	GL2_FLAG_FILM_GRAIN,                // 128
 	GL2_FLAG_MAX
 };
 
@@ -70,6 +71,8 @@ typedef struct
 	GLint utex1;
 	GLint u3point;
 	int u3point_value;
+	GLint ufilmGrainStrength;
+	GLint ufilmGrainFrame;
 	GLint ufog;
 	GLint ufogparams;
 	GLint uMVP;
@@ -102,6 +105,9 @@ static struct
 	GLfloat fog[4]; // color + density
 	GLfloat fog_params[4]; // start, end, max density, mode (legacy/axial/radial)
 	GLfloat alpharef;
+	qboolean film_grain;
+	GLfloat film_grain_strength;
+	GLfloat film_grain_frame;
 	gl2wrap_prog_t progs[MAX_PROGS];
 	gl2wrap_prog_t *cur_prog;
 	GLboolean uchanged;
@@ -159,6 +165,7 @@ static const char *gl2wrap_flag_name[GL2_FLAG_MAX] =
 	"FEAT_ALPHA_TEST",
 	"FEAT_FOG",
 	"ATTR_NORMAL",
+	"FEAT_FILM_GRAIN",
 };
 
 static const char *gl2wrap_attr_name[GL2_ATTR_MAX] =
@@ -372,6 +379,8 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	prog->utex1  = pglGetUniformLocationARB( glprog, "uTex1" );
 	prog->u3point = pglGetUniformLocationARB( glprog, "u3PointMode" );
 	prog->u3point_value = -1;
+	prog->ufilmGrainStrength = pglGetUniformLocationARB( glprog, "uFilmGrainStrength" );
+	prog->ufilmGrainFrame = pglGetUniformLocationARB( glprog, "uFilmGrainFrame" );
 	prog->ufog   = pglGetUniformLocationARB( glprog, "uFog" );
 	prog->ufogparams = pglGetUniformLocationARB( glprog, "uFogParams" );
 	prog->uMVP   = pglGetUniformLocationARB( glprog, "uMVP" );
@@ -456,6 +465,13 @@ static gl2wrap_prog_t *GL2_SetProg( const GLuint flags )
 				pglUniform1iARB( prog->u3point, mode );
 				prog->u3point_value = mode;
 			}
+		}
+		if( FBitSet( prog->flags, BIT( GL2_FLAG_FILM_GRAIN )))
+		{
+			if( prog->ufilmGrainStrength >= 0 )
+				pglUniform1fARB( prog->ufilmGrainStrength, gl2wrap.film_grain_strength );
+			if( prog->ufilmGrainFrame >= 0 )
+				pglUniform1fARB( prog->ufilmGrainFrame, gl2wrap.film_grain_frame );
 		}
 		GL2_UpdateMVP( prog );
 	}
@@ -862,6 +878,8 @@ static void APIENTRY GL2_Begin( GLenum prim )
 	gl2wrap.begin = gl2wrap.end;
 	// pos always enabled
 	SetBits( gl2wrap.cur_flags, BIT( GL2_ATTR_POS ));
+	if( gl2wrap.film_grain )
+		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_FILM_GRAIN ));
 }
 
 /*
@@ -1042,6 +1060,27 @@ leave_label:
 #ifdef QUAD_BATCH
 	gl2wrap_quad.active = 0;
 #endif
+}
+
+
+/*
+================
+GL2_SetFilmGrainEffect
+
+Select the procedural grain shader for the next immediate-mode primitive.
+Flush pending geometry before changing the shader variant, so the shim's
+program cache remains synchronized.
+================
+*/
+void GL2_SetFilmGrainEffect( qboolean enabled, float strength, float frame )
+{
+	if( !gl2wrap_init )
+		return;
+
+	GL2_FlushPrims();
+	gl2wrap.film_grain = enabled;
+	gl2wrap.film_grain_strength = bound( 0.0f, strength, 1.0f );
+	gl2wrap.film_grain_frame = frame;
 }
 
 
