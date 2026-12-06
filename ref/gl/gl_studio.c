@@ -991,13 +991,13 @@ static void R_StudioAmbientCollect( cl_entity_t *entity )
 		candidate->score *= 0.15f;
 }
 
-static void R_StudioAmbientSpatialStore( const cached_ambient_cube_t *cache, int axis, const vec3_t color, qboolean animated )
+static void R_StudioAmbientSpatialStore( const cached_ambient_cube_t *cache, int axis, mleaf_t *leaf, const vec3_t color, qboolean animated )
 {
-	if( !r_studio_ambient_spatial_cache.value || !tr.worldmodel || !tr.worldmodel->nodes )
-		return;
-
-	mleaf_t *leaf = gEngfuncs.Mod_PointInLeaf( cache->sampleOrigin, tr.worldmodel->nodes, tr.worldmodel );
-	if( !leaf || leaf->contents == CONTENTS_SOLID )
+	// The entity anchor can lie inside solid geometry even when the offset
+	// directional ray starts in a valid leaf. Store against the leaf actually
+	// used by the successful ray, not the unoffset sample origin.
+	if( !r_studio_ambient_spatial_cache.value || !tr.worldmodel || !tr.worldmodel->nodes ||
+		!leaf || leaf->contents == CONTENTS_SOLID )
 		return;
 
 	const float mergeDistanceSquared =
@@ -1059,19 +1059,16 @@ static void R_StudioAmbientSpatialStore( const cached_ambient_cube_t *cache, int
 	g_studioAmbientSpatialStores++;
 }
 
-static qboolean R_StudioAmbientSpatialLookup( const cached_ambient_cube_t *cache, int axis, vec3_t color, qboolean *animated )
+static qboolean R_StudioAmbientSpatialLookup( const cached_ambient_cube_t *cache, int axis, mleaf_t *leaf, vec3_t color, qboolean *animated )
 {
 	if( animated )
 		*animated = false;
-	if( !r_studio_ambient_spatial_cache.value || !tr.worldmodel || !tr.worldmodel->nodes )
+	if( !r_studio_ambient_spatial_cache.value || !tr.worldmodel || !tr.worldmodel->nodes ||
+		!leaf || leaf->contents == CONTENTS_SOLID )
 		return false;
 
 	const float maximumDistance = Q_max( r_studio_ambient_spatial_dist.value, 0.0f );
 	if( maximumDistance <= 0.0f )
-		return false;
-
-	mleaf_t *leaf = gEngfuncs.Mod_PointInLeaf( cache->sampleOrigin, tr.worldmodel->nodes, tr.worldmodel );
-	if( !leaf || leaf->contents == CONTENTS_SOLID )
 		return false;
 
 	int bestIndex[STUDIO_AMBIENT_SPATIAL_NEAREST];
@@ -1161,17 +1158,10 @@ static qboolean R_StudioAmbientSpatialLookup( const cached_ambient_cube_t *cache
 	return true;
 }
 
-static int R_StudioAmbientTraceAxis( cached_ambient_cube_t *cache, int axis, vec3_t color, qboolean *animated, qboolean *traced )
+static qboolean R_StudioAmbientPrepareRay( const cached_ambient_cube_t *cache, int axis, vec3_t start, mleaf_t **rayLeaf )
 {
-	if( animated )
-		*animated = false;
-	if( traced )
-		*traced = false;
-
-	if( R_StudioAmbientSpatialLookup( cache, axis, color, animated ))
-		return 3; // interpolated from recent, same-leaf BSP samples
-
-	vec3_t start;
+	if( rayLeaf )
+		*rayLeaf = NULL;
 	VectorMA( cache->sampleOrigin, cache->rayOffset, g_studioAmbientDirections[axis], start );
 
 	if( tr.worldmodel && tr.worldmodel->nodes )
@@ -1189,19 +1179,43 @@ static int R_StudioAmbientTraceAxis( cached_ambient_cube_t *cache, int axis, vec
 			}
 			if( leaf && leaf->contents == CONTENTS_SOLID )
 			{
-				qboolean fallbackValid = false;
-				qboolean fallbackAnimated = false;
-				if( traced )
-					*traced = true;
-				colorVec point = R_LightPointEx( cache->sampleOrigin, &fallbackValid, &fallbackAnimated );
-				if( !fallbackValid )
-					return 0;
-				R_StudioAmbientToLinear( point, color );
-				if( animated ) *animated = fallbackAnimated;
-				return 2; // valid point fallback, not a valid directional ray
+				if( rayLeaf )
+					*rayLeaf = leaf;
+				return false;
 			}
 		}
+		if( rayLeaf )
+			*rayLeaf = leaf;
 	}
+
+	return true;
+}
+
+static int R_StudioAmbientTraceAxis( cached_ambient_cube_t *cache, int axis, vec3_t color, qboolean *animated, qboolean *traced )
+{
+	if( animated )
+		*animated = false;
+	if( traced )
+		*traced = false;
+
+	vec3_t start;
+	mleaf_t *rayLeaf = NULL;
+	if( !R_StudioAmbientPrepareRay( cache, axis, start, &rayLeaf ))
+	{
+		qboolean fallbackValid = false;
+		qboolean fallbackAnimated = false;
+		if( traced )
+			*traced = true;
+		colorVec point = R_LightPointEx( cache->sampleOrigin, &fallbackValid, &fallbackAnimated );
+		if( !fallbackValid )
+			return 0;
+		R_StudioAmbientToLinear( point, color );
+		if( animated ) *animated = fallbackAnimated;
+		return 2; // valid point fallback, not a valid directional ray
+	}
+
+	if( R_StudioAmbientSpatialLookup( cache, axis, rayLeaf, color, animated ))
+		return 3; // interpolated from recent, same-ray-leaf BSP samples
 
 	colorVec sample;
 	if( traced )
@@ -1209,7 +1223,7 @@ static int R_StudioAmbientTraceAxis( cached_ambient_cube_t *cache, int axis, vec
 	if( R_LightSampleDir( start, g_studioAmbientDirections[axis], cache->rayLength, &sample, animated ))
 	{
 		R_StudioAmbientToLinear( sample, color );
-		R_StudioAmbientSpatialStore( cache, axis, color, animated ? *animated : false );
+		R_StudioAmbientSpatialStore( cache, axis, rayLeaf, color, animated ? *animated : false );
 		return 1;
 	}
 	return 0;
