@@ -39,10 +39,12 @@ a demo rewind.
 A second, bounded spatial cache shares individual **successful directional
 BSP samples** between nearby studio entities. It stores up to 512 samples; each
 record belongs to one world-space sample origin, one of the six world axes, and
-the BSP leaf containing that origin. A lookup considers up to the four nearest
-recent records for the same axis and same leaf, blending them with inverse-square
-distance weights. Keeping lookups within the same non-solid BSP leaf avoids
-reusing a nearby room's samples through a wall or across a leaf boundary. Samples
+the non-solid BSP leaf reached by that direction's offset ray start (after any
+inward solid-start correction). A lookup prepares the same axis-specific ray
+start and considers up to the four nearest recent records from that same leaf,
+blending them with inverse-square distance weights measured between the sample
+origins. Keeping lookups within the same non-solid BSP leaf avoids reusing a
+nearby room's samples through a wall or across a leaf boundary. Samples
 from animated light styles expire after 0.25 seconds; static samples use a
 bounded age based on the stationary-cache refresh interval. The cache uses an
 LRU replacement policy when full and is cleared on renderer/map reset.
