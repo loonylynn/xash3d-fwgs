@@ -36,16 +36,23 @@ static GLint s_temporalLocDepthTolerance = -1;
 
 #define TEMPORAL_VIEWMODEL_STENCIL_BIT 0x01u
 #define FILM_GRAIN_TEXTURE_SIZE 1024
+#define FILM_GRAIN_MEDIUM_SIZE (FILM_GRAIN_TEXTURE_SIZE >> 2)
+#define FILM_GRAIN_COARSE_SIZE (FILM_GRAIN_TEXTURE_SIZE >> 4)
+#define FILM_GRAIN_GAUSSIAN_LUT_SIZE 1024
 
 static gl_rendertarget_t s_filmGrainTexture;
-static float s_filmGrainTextureStrength = -1.0f;
+static byte *s_filmGrainPixels;
+static float s_filmGrainGaussianLUT[FILM_GRAIN_GAUSSIAN_LUT_SIZE];
+static float s_filmGrainMediumNoise[FILM_GRAIN_MEDIUM_SIZE * FILM_GRAIN_MEDIUM_SIZE];
+static float s_filmGrainCoarseNoise[FILM_GRAIN_COARSE_SIZE * FILM_GRAIN_COARSE_SIZE];
+static qboolean s_filmGrainGaussianReady;
 static qboolean s_filmGrainFailed;
 
 static void GL_FreeTemporalProgram( void );
 static void GL_FreeTemporalResources( void );
 static void GL_FreeClassicDOFResources( void );
 static void GL_FreeFilmGrainResources( void );
-static qboolean GL_EnsureFilmGrainTexture( float strength );
+static qboolean GL_UpdateFilmGrainTexture( float strength );
 static qboolean GL_EnsureClassicDOFSource( int width, int height );
 static void GL_TemporalDebugDrainErrors( const char *stage, unsigned int stageBit );
 
@@ -1563,9 +1570,58 @@ static void GL_DrawClassicDOFOverlay(
 
 /*
 ================
+GL_FilmGrainRandom
+
+small, fast per-effect PRNG; callers keep independent frame-local seeds
+================
+*/
+static uint32_t GL_FilmGrainRandom( uint32_t *state )
+{
+	uint32_t value = *state;
+
+	value ^= value << 13;
+	value ^= value >> 17;
+	value ^= value << 5;
+	*state = value;
+
+	return value;
+}
+
+
+/*
+================
+GL_InitFilmGrainGaussianLUT
+
+build a compact Gaussian-like lookup table using the central limit theorem
+================
+*/
+static void GL_InitFilmGrainGaussianLUT( void )
+{
+	uint32_t seed = 0x6d2b79f5u;
+
+	if( s_filmGrainGaussianReady )
+		return;
+
+	for( int i = 0; i < FILM_GRAIN_GAUSSIAN_LUT_SIZE; i++ )
+	{
+		int sum = 0;
+
+		/* Twelve uniform samples form a close, inexpensive normal approximation. */
+		for( int j = 0; j < 12; j++ )
+			sum += (int)( GL_FilmGrainRandom( &seed ) >> 24 );
+
+		s_filmGrainGaussianLUT[i] = ( (float)sum - 1530.0f ) / 256.0f;
+	}
+
+	s_filmGrainGaussianReady = true;
+}
+
+
+/*
+================
 GL_FreeFilmGrainResources
 
-releases the generated monochrome noise texture
+releases the generated noise texture and its reusable upload buffer
 ================
 */
 static void GL_FreeFilmGrainResources( void )
@@ -1573,58 +1629,121 @@ static void GL_FreeFilmGrainResources( void )
 	if( s_filmGrainTexture.texnum )
 		GL_FreeTexture( s_filmGrainTexture.texnum );
 
+	if( s_filmGrainPixels )
+		free( s_filmGrainPixels );
+
 	memset( &s_filmGrainTexture, 0, sizeof( s_filmGrainTexture ));
-	s_filmGrainTextureStrength = -1.0f;
+	s_filmGrainPixels = NULL;
 	s_filmGrainFailed = false;
 }
 
 
 /*
 ================
-GL_EnsureFilmGrainTexture
+GL_UpdateFilmGrainTexture
 
-builds a monochrome noise tile centered at neutral gray. The texture is
-regenerated only when the user changes the intensity.
+builds a fresh, multi-scale monochrome grain field each frame. Fine,
+medium and coarse independent Gaussian-like fields are combined into one
+texture so the final pass remains a single fixed-function draw call.
 ================
 */
-static qboolean GL_EnsureFilmGrainTexture( float strength )
+static qboolean GL_UpdateFilmGrainTexture( float strength )
 {
-	size_t pixelCount = (size_t)FILM_GRAIN_TEXTURE_SIZE * FILM_GRAIN_TEXTURE_SIZE;
-	byte *pixels;
-	uint32_t seed = 0x6d2b79f5u;
+	const size_t pixelCount = (size_t)FILM_GRAIN_TEXTURE_SIZE * FILM_GRAIN_TEXTURE_SIZE;
+	uint32_t seed = (uint32_t)tr.realframecount * 747796405u + 2891336453u;
 	int flags = TF_NOMIPMAP | TF_LUMINANCE;
 	int texnum;
 
 	if( s_filmGrainFailed )
 		return false;
 
-	if( s_filmGrainTexture.texnum && s_filmGrainTextureStrength == strength )
-		return true;
-
-	pixels = malloc( pixelCount * 4 );
-	if( !pixels )
+	if( !s_filmGrainPixels )
 	{
-		gEngfuncs.Con_Printf( S_WARN "Film grain: unable to allocate noise texture data\n" );
-		s_filmGrainFailed = true;
-		return false;
+		s_filmGrainPixels = malloc( pixelCount * 4 );
+		if( !s_filmGrainPixels )
+		{
+			gEngfuncs.Con_Printf( S_WARN "Film grain: unable to allocate noise texture data\n" );
+			s_filmGrainFailed = true;
+			return false;
+		}
 	}
 
-	for( size_t i = 0; i < pixelCount; i++ )
+	GL_InitFilmGrainGaussianLUT();
+
+	/* Generate independent lower-frequency fields for larger grain clumps. */
+	for( int i = 0; i < FILM_GRAIN_MEDIUM_SIZE * FILM_GRAIN_MEDIUM_SIZE; i++ )
 	{
-		int noise;
-		int value;
+		uint index = GL_FilmGrainRandom( &seed ) >> 22;
+		s_filmGrainMediumNoise[i] = s_filmGrainGaussianLUT[index];
+	}
 
-		seed ^= seed << 13;
-		seed ^= seed >> 17;
-		seed ^= seed << 5;
+	for( int i = 0; i < FILM_GRAIN_COARSE_SIZE * FILM_GRAIN_COARSE_SIZE; i++ )
+	{
+		uint index = GL_FilmGrainRandom( &seed ) >> 22;
+		s_filmGrainCoarseNoise[i] = s_filmGrainGaussianLUT[index];
+	}
 
-		noise = (int)(( seed >> 24 ) & 0x3f) - 32;
-		value = 128 + (int)( noise * strength );
+	/*
+	 * One fine sample per texel, plus bilinearly interpolated medium (4 px)
+	 * and coarse (16 px) fields. Their independent weights keep the finest
+	 * texture dominant while avoiding a single-size digital-noise appearance.
+	 */
+	for( int y = 0; y < FILM_GRAIN_TEXTURE_SIZE; y++ )
+	{
+		int mediumY = y >> 2;
+		int mediumY1 = ( mediumY + 1 ) & ( FILM_GRAIN_MEDIUM_SIZE - 1 );
+		int coarseY = y >> 4;
+		int coarseY1 = ( coarseY + 1 ) & ( FILM_GRAIN_COARSE_SIZE - 1 );
+		float mediumFY = (float)( y & 3 ) * 0.25f;
+		float coarseFY = (float)( y & 15 ) * 0.0625f;
 
-		pixels[i * 4 + 0] = (byte)value;
-		pixels[i * 4 + 1] = (byte)value;
-		pixels[i * 4 + 2] = (byte)value;
-		pixels[i * 4 + 3] = 255;
+		for( int x = 0; x < FILM_GRAIN_TEXTURE_SIZE; x++ )
+		{
+			int mediumX = x >> 2;
+			int mediumX1 = ( mediumX + 1 ) & ( FILM_GRAIN_MEDIUM_SIZE - 1 );
+			int coarseX = x >> 4;
+			int coarseX1 = ( coarseX + 1 ) & ( FILM_GRAIN_COARSE_SIZE - 1 );
+			float mediumFX = (float)( x & 3 ) * 0.25f;
+			float coarseFX = (float)( x & 15 ) * 0.0625f;
+			float mediumTop, mediumBottom, medium;
+			float coarseTop, coarseBottom, coarse;
+			float fine;
+			float noise;
+			int value;
+			size_t pixel = (size_t)( x + y * FILM_GRAIN_TEXTURE_SIZE ) * 4;
+
+			uint index = GL_FilmGrainRandom( &seed ) >> 22;
+			fine = s_filmGrainGaussianLUT[index];
+
+			mediumTop =
+				s_filmGrainMediumNoise[mediumY * FILM_GRAIN_MEDIUM_SIZE + mediumX] * ( 1.0f - mediumFX ) +
+				s_filmGrainMediumNoise[mediumY * FILM_GRAIN_MEDIUM_SIZE + mediumX1] * mediumFX;
+			mediumBottom =
+				s_filmGrainMediumNoise[mediumY1 * FILM_GRAIN_MEDIUM_SIZE + mediumX] * ( 1.0f - mediumFX ) +
+				s_filmGrainMediumNoise[mediumY1 * FILM_GRAIN_MEDIUM_SIZE + mediumX1] * mediumFX;
+			medium = mediumTop * ( 1.0f - mediumFY ) + mediumBottom * mediumFY;
+
+			coarseTop =
+				s_filmGrainCoarseNoise[coarseY * FILM_GRAIN_COARSE_SIZE + coarseX] * ( 1.0f - coarseFX ) +
+				s_filmGrainCoarseNoise[coarseY * FILM_GRAIN_COARSE_SIZE + coarseX1] * coarseFX;
+			coarseBottom =
+				s_filmGrainCoarseNoise[coarseY1 * FILM_GRAIN_COARSE_SIZE + coarseX] * ( 1.0f - coarseFX ) +
+				s_filmGrainCoarseNoise[coarseY1 * FILM_GRAIN_COARSE_SIZE + coarseX1] * coarseFX;
+			coarse = coarseTop * ( 1.0f - coarseFY ) + coarseBottom * coarseFY;
+
+			noise = fine * 0.90f + medium * 0.30f + coarse * 0.15f;
+			value = 128 + (int)( noise * 18.0f * strength );
+
+			if( value < 0 )
+				value = 0;
+			else if( value > 255 )
+				value = 255;
+
+			s_filmGrainPixels[pixel + 0] = (byte)value;
+			s_filmGrainPixels[pixel + 1] = (byte)value;
+			s_filmGrainPixels[pixel + 2] = (byte)value;
+			s_filmGrainPixels[pixel + 3] = 255;
+		}
 	}
 
 	if( s_filmGrainTexture.texnum )
@@ -1634,15 +1753,15 @@ static qboolean GL_EnsureFilmGrainTexture( float strength )
 		"*r_film_grain_noise",
 		FILM_GRAIN_TEXTURE_SIZE,
 		FILM_GRAIN_TEXTURE_SIZE,
-		pixels,
+		s_filmGrainPixels,
 		flags );
-
-	free( pixels );
 
 	if( texnum <= 0 )
 	{
-		gEngfuncs.Con_Printf( S_WARN "Film grain: unable to create noise texture\n" );
+		gEngfuncs.Con_Printf( S_WARN "Film grain: unable to update noise texture\n" );
 		memset( &s_filmGrainTexture, 0, sizeof( s_filmGrainTexture ));
+		free( s_filmGrainPixels );
+		s_filmGrainPixels = NULL;
 		s_filmGrainFailed = true;
 		return false;
 	}
@@ -1650,7 +1769,6 @@ static qboolean GL_EnsureFilmGrainTexture( float strength )
 	s_filmGrainTexture.texnum = texnum;
 	s_filmGrainTexture.width = FILM_GRAIN_TEXTURE_SIZE;
 	s_filmGrainTexture.height = FILM_GRAIN_TEXTURE_SIZE;
-	s_filmGrainTextureStrength = strength;
 	return true;
 }
 
@@ -1684,7 +1802,7 @@ void GL_ApplyFilmGrain( void )
 	if( !GL_RenderTargetsActive() || !screen->fbo || !screen->texnum )
 		return;
 
-	if( !GL_EnsureFilmGrainTexture( strength ))
+	if( !GL_UpdateFilmGrainTexture( strength ))
 		return;
 
 	/* Resolve any pending scene work before drawing to the final target. */
