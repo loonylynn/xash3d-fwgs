@@ -94,9 +94,14 @@ The console reports scheduler counters, spatial-cache hits/stores/entry count,
 scalar lighting values, carrier and light-trace positions, the six cached RGB
 directions, and the actual ambient cube enable/cache state used by the draw path.
 The draw line's `valid-mask` identifies locally traced directions, while
-`spatial-mask` identifies directions filled from the shared cache. Set
-`r_studio_lighting_debug_entity -1` to include all entity indices; non-studio
-entities are labelled with their model type and draw pass.
+`spatial-mask` identifies directions filled from the shared cache. The
+scheduler line also reports spatial store attempts and insertion rejection
+counts: `store-disabled`, `store-no-world`, `store-no-leaf`,
+`store-solid-leaf`, and `store-no-slot`. `store-calls` counts successful
+direct directional samples that reached the insertion function; comparing it
+with these rejection counters and `spatial-stores` identifies why samples were
+not retained. Set `r_studio_lighting_debug_entity -1` to include all entity
+indices; non-studio entities are labelled with their model type and draw pass.
 
 ### Phase 2 — ambient-cube shading
 
