@@ -1784,6 +1784,13 @@ void GL_ApplyFilmGrain( void )
 
 	/* Resolve any pending scene work before drawing to the final target. */
 	GL_BindScreenTarget();
+
+#if !XASH_GL_STATIC
+	/* The shim owns shader selection; do not draw a white fallback quad. */
+	if( !GL2_SetFilmGrainEffect( true, strength, frame ))
+		return;
+#endif
+
 	pglViewport( 0, 0, screen->width, screen->height );
 
 	Matrix4x4_CreateOrtho( projection, 0, screen->width, screen->height, 0, -99999, 99999 );
@@ -1812,8 +1819,6 @@ void GL_ApplyFilmGrain( void )
 	pglUseProgramObjectARB( s_filmGrainProgram );
 	pglUniform1fARB( s_filmGrainLocStrength, strength );
 	pglUniform1fARB( s_filmGrainLocFrame, frame );
-#else
-	GL2_SetFilmGrainEffect( true, strength, frame );
 #endif
 
 	pglBegin( GL_QUADS );
