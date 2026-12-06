@@ -938,7 +938,7 @@ static void R_StudioAmbientCollect( cl_entity_t *entity )
 			cache->fallbackAnimated = false;
 			VectorClear( cache->fallbackColor );
 			VectorClear( cache->fallbackOrigin );
-			if( !cache->validMask )
+			if( !cache->validMask && !cache->spatialMask )
 				cache->flags &= ~( STUDIO_AMBIENT_VALID | STUDIO_AMBIENT_ANIMATED | STUDIO_AMBIENT_STATIC );
 		}
 	}
@@ -1210,48 +1210,6 @@ static int R_StudioAmbientTraceAxis( cached_ambient_cube_t *cache, int axis, vec
 	{
 		R_StudioAmbientToLinear( sample, color );
 		R_StudioAmbientSpatialStore( cache, axis, color, animated ? *animated : false );
-		return 1;
-	}
-	return 0;
-}
-
-
-	vec3_t start;
-	VectorMA( cache->sampleOrigin, cache->rayOffset, g_studioAmbientDirections[axis], start );
-	if( animated )
-		*animated = false;
-
-	if( tr.worldmodel && tr.worldmodel->nodes )
-	{
-		mleaf_t *leaf = gEngfuncs.Mod_PointInLeaf( start, tr.worldmodel->nodes, tr.worldmodel );
-		if( leaf && leaf->contents == CONTENTS_SOLID )
-		{
-			vec3_t towardOrigin;
-			VectorSubtract( cache->entityOrigin, start, towardOrigin );
-			float length = VectorNormalizeLength2( towardOrigin, towardOrigin );
-			if( length > 0.0f )
-			{
-				VectorMA( start, Q_min( length, cache->boundsRadius * 0.5f ), towardOrigin, start );
-				leaf = gEngfuncs.Mod_PointInLeaf( start, tr.worldmodel->nodes, tr.worldmodel );
-			}
-			if( leaf && leaf->contents == CONTENTS_SOLID )
-			{
-				qboolean fallbackValid = false;
-				qboolean fallbackAnimated = false;
-				colorVec point = R_LightPointEx( cache->sampleOrigin, &fallbackValid, &fallbackAnimated );
-				if( !fallbackValid )
-					return 0;
-				R_StudioAmbientToLinear( point, color );
-				if( animated ) *animated = fallbackAnimated;
-				return 2; // valid point fallback, not a valid directional ray
-			}
-		}
-	}
-
-	colorVec sample;
-	if( R_LightSampleDir( start, g_studioAmbientDirections[axis], cache->rayLength, &sample, animated ))
-	{
-		R_StudioAmbientToLinear( sample, color );
 		return 1;
 	}
 	return 0;
