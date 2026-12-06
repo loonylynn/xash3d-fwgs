@@ -271,6 +271,12 @@ static int g_studioAmbientTraces;
 static int g_studioAmbientSampled;
 static int g_studioAmbientSpatialHits;
 static int g_studioAmbientSpatialStores;
+static int g_studioAmbientSpatialStoreCalls;
+static int g_studioAmbientSpatialStoreDisabled;
+static int g_studioAmbientSpatialStoreNoWorld;
+static int g_studioAmbientSpatialStoreNoLeaf;
+static int g_studioAmbientSpatialStoreSolidLeaf;
+static int g_studioAmbientSpatialStoreNoSlot;
 static int g_studioAmbientSpatialEntries;
 static qboolean g_studioAmbientCollecting;
 static double g_studioAmbientNow;
@@ -996,9 +1002,27 @@ static void R_StudioAmbientSpatialStore( const cached_ambient_cube_t *cache, int
 	// The entity anchor can lie inside solid geometry even when the offset
 	// directional ray starts in a valid leaf. Store against the leaf actually
 	// used by the successful ray, not the unoffset sample origin.
-	if( !r_studio_ambient_spatial_cache.value || !tr.worldmodel || !tr.worldmodel->nodes ||
-		!leaf || leaf->contents == CONTENTS_SOLID )
+	g_studioAmbientSpatialStoreCalls++;
+	if( !r_studio_ambient_spatial_cache.value )
+	{
+		g_studioAmbientSpatialStoreDisabled++;
 		return;
+	}
+	if( !tr.worldmodel || !tr.worldmodel->nodes )
+	{
+		g_studioAmbientSpatialStoreNoWorld++;
+		return;
+	}
+	if( !leaf )
+	{
+		g_studioAmbientSpatialStoreNoLeaf++;
+		return;
+	}
+	if( leaf->contents == CONTENTS_SOLID )
+	{
+		g_studioAmbientSpatialStoreSolidLeaf++;
+		return;
+	}
 
 	const float mergeDistanceSquared =
 		STUDIO_AMBIENT_SPATIAL_MERGE_DIST * STUDIO_AMBIENT_SPATIAL_MERGE_DIST;
@@ -1041,7 +1065,10 @@ static void R_StudioAmbientSpatialStore( const cached_ambient_cube_t *cache, int
 	{
 		selected = freeSlot >= 0 ? freeSlot : oldestSlot;
 		if( selected < 0 )
+		{
+			g_studioAmbientSpatialStoreNoSlot++;
 			return;
+		}
 		if( !g_studioAmbientSpatialCache[selected].used )
 			g_studioAmbientSpatialEntries++;
 	}
@@ -1437,6 +1464,12 @@ void R_StudioAmbientReset( void )
 	g_studioAmbientSampled = 0;
 	g_studioAmbientSpatialHits = 0;
 	g_studioAmbientSpatialStores = 0;
+	g_studioAmbientSpatialStoreCalls = 0;
+	g_studioAmbientSpatialStoreDisabled = 0;
+	g_studioAmbientSpatialStoreNoWorld = 0;
+	g_studioAmbientSpatialStoreNoLeaf = 0;
+	g_studioAmbientSpatialStoreSolidLeaf = 0;
+	g_studioAmbientSpatialStoreNoSlot = 0;
 	g_studioAmbientCollecting = false;
 	g_studioAmbientNow = 0.0;
 }
@@ -1452,6 +1485,12 @@ void R_StudioAmbientBeginFrame( void )
 	g_studioAmbientSampled = 0;
 	g_studioAmbientSpatialHits = 0;
 	g_studioAmbientSpatialStores = 0;
+	g_studioAmbientSpatialStoreCalls = 0;
+	g_studioAmbientSpatialStoreDisabled = 0;
+	g_studioAmbientSpatialStoreNoWorld = 0;
+	g_studioAmbientSpatialStoreNoLeaf = 0;
+	g_studioAmbientSpatialStoreSolidLeaf = 0;
+	g_studioAmbientSpatialStoreNoSlot = 0;
 	g_studioAmbientNow = FBitSet( RI.rvp.flags, RF_DRAW_WORLD ) ? gp_cl->time : gp_host->realtime;
 	g_studioAmbientCollecting = true;
 }
@@ -1617,7 +1656,7 @@ void R_StudioAmbientUpdate( void )
 	if( r_studio_lighting_debug.value )
 	{
 		gEngfuncs.Con_Printf(
-			"[studio ambient] traces %d/%d, visible %d, culled %d, static-skipped %d, far-LOD %d, sampled %d, spatial-hits %d, spatial-stores %d, spatial-entries %d\n",
+			"[studio ambient] traces %d/%d, visible %d, culled %d, static-skipped %d, far-LOD %d, sampled %d, spatial-hits %d, spatial-stores %d, spatial-entries %d, store-calls %d, store-disabled %d, store-no-world %d, store-no-leaf %d, store-solid-leaf %d, store-no-slot %d\n",
 			g_studioAmbientTraces,
 			(int)r_studio_ambient_budget.value,
 			g_studioAmbientVisibleCount,
@@ -1627,7 +1666,13 @@ void R_StudioAmbientUpdate( void )
 			g_studioAmbientSampled,
 			g_studioAmbientSpatialHits,
 			g_studioAmbientSpatialStores,
-			g_studioAmbientSpatialEntries
+			g_studioAmbientSpatialEntries,
+			g_studioAmbientSpatialStoreCalls,
+			g_studioAmbientSpatialStoreDisabled,
+			g_studioAmbientSpatialStoreNoWorld,
+			g_studioAmbientSpatialStoreNoLeaf,
+			g_studioAmbientSpatialStoreSolidLeaf,
+			g_studioAmbientSpatialStoreNoSlot
 		);
 		R_StudioAmbientDrawDebug();
 	}
