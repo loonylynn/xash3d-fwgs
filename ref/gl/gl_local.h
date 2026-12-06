@@ -206,6 +206,7 @@ typedef struct
 	gl_rendertarget_t msaa;   // 3D passes when multisampling, resolved into scene
 	gl_rendertarget_t scene;  // 3D passes, sized by r_scene_scale
 	gl_rendertarget_t screen; // 2D pass, sized like the window
+	gl_rendertarget_t film_grain_source; // copied scene for density-based grain
 	gl_rendertarget_t history; // previous composited frame
 	gl_rendertarget_t feedback_source; // current frame snapshot
 	gl_rendertarget_t classic_dof_source; // full-resolution captured image
