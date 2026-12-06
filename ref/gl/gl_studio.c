@@ -5706,7 +5706,20 @@ static void R_StudioDrawModelInternal( cl_entity_t *e, int flags )
 	 */
 	if( R_StudioHasClientRagdollPose( e ))
 	{
-		pStudioDraw->StudioDrawModel( flags );
+		const int rendered = pStudioDraw->StudioDrawModel( flags );
+
+		/*
+		 * The client renderer skips StudioCheckBBox for a fresh Jolt pose,
+		 * which also bypasses the normal ambient-cache collection callback.
+		 * Register the entity only after the client has generated its final
+		 * articulated bone transforms, then observe that pose for the cache.
+		 */
+		if( rendered && ( flags & STUDIO_RENDER ) && m_pStudioHeader &&
+			m_pStudioHeader->numbodyparts > 0 && m_pStudioHeader->numbones > 0 )
+		{
+			R_StudioAmbientCollect( e );
+			R_StudioAmbientObservePose( e, m_pStudioHeader->numbones );
+		}
 	}
 	else if( !FBitSet( RI.rvp.flags, RF_DRAW_WORLD ))
 	{
