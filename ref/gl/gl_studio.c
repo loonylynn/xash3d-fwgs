@@ -178,6 +178,7 @@ typedef struct cached_ambient_cube_s
 {
 	vec3_t cube[STUDIO_AMBIENT_AXES];
 	vec3_t fallbackColor;
+	vec3_t fallbackOrigin;
 	vec3_t sampleOrigin;
 	vec3_t lastSampleOrigin;
 	vec3_t poseOrigin;
@@ -478,6 +479,8 @@ static void R_StudioAmbientPointCube( cached_ambient_cube_t *cache, const vec3_t
 	{
 		cache->fallbackValid = false;
 		cache->fallbackAnimated = false;
+		VectorClear( cache->fallbackColor );
+		VectorClear( cache->fallbackOrigin );
 		cache->validMask = 0;
 		cache->animatedMask = 0;
 		cache->sampledAxisMask = 0;
@@ -490,6 +493,7 @@ static void R_StudioAmbientPointCube( cached_ambient_cube_t *cache, const vec3_t
 
 	R_StudioAmbientToLinear( point, target );
 	VectorCopy( target, cache->fallbackColor );
+	VectorCopy( origin, cache->fallbackOrigin );
 	cache->fallbackValid = true;
 	cache->fallbackAnimated = animated ? true : false;
 	cache->validMask = 0;
@@ -656,7 +660,7 @@ static void R_StudioAmbientDumpDrawLighting( const cl_entity_t *entity )
 		FBitSet( entity->curstate.effects, EF_INVLIGHT ) ? -8.0f : 8.0f;
 
 	gEngfuncs.Con_Printf(
-		"[studio lighting] draw ent=%d modelindex=%d renderer=%s cube-enabled=%d ambient=%.2f shade=%.2f entity-origin=(%.2f %.2f %.2f) scalar-start=(%.2f %.2f %.2f) lightspot=(%.2f %.2f %.2f) lightvec=(%.3f %.3f %.3f) lightcolor=(%.3f %.3f %.3f) local-lights=%d cube-valid=%d valid-mask=0x%02x sampled-mask=0x%02x animated-mask=0x%02x flags=0x%02x sample-origin=(%.2f %.2f %.2f) fallback-valid=%d fallback-linear=(%.4f %.4f %.4f).\n",
+		"[studio lighting] draw ent=%d modelindex=%d renderer=%s cube-enabled=%d ambient=%.2f shade=%.2f entity-origin=(%.2f %.2f %.2f) scalar-start=(%.2f %.2f %.2f) lightspot=(%.2f %.2f %.2f) lightvec=(%.3f %.3f %.3f) lightcolor=(%.3f %.3f %.3f) local-lights=%d cube-valid=%d valid-mask=0x%02x sampled-mask=0x%02x animated-mask=0x%02x flags=0x%02x sample-origin=(%.2f %.2f %.2f) fallback-valid=%d fallback-origin=(%.2f %.2f %.2f) fallback-linear=(%.4f %.4f %.4f).\n",
 		entity->index,
 		entity->curstate.modelindex,
 		R_StudioRendererName( entity ),
@@ -676,6 +680,7 @@ static void R_StudioAmbientDumpDrawLighting( const cl_entity_t *entity )
 		(unsigned int)cache->flags,
 		cache->sampleOrigin[0], cache->sampleOrigin[1], cache->sampleOrigin[2],
 		cache->fallbackValid ? 1 : 0,
+		cache->fallbackOrigin[0], cache->fallbackOrigin[1], cache->fallbackOrigin[2],
 		cache->fallbackColor[0], cache->fallbackColor[1], cache->fallbackColor[2]
 	);
 
@@ -891,6 +896,25 @@ static void R_StudioAmbientCollect( cl_entity_t *entity )
 	cache->boundsRadius = radius;
 	cache->rayOffset = Q_max( radius * 0.08f, 0.1f );
 	cache->rayLength = Q_max( radius * 6.0f, cache->rayOffset * 2.0f );
+
+	/* A point fallback belongs to the position where it was sampled. Do not
+	 * reuse it after the articulated anchor has moved into another lighting
+	 * region; directional samples remain independently valid while refreshed. */
+	if( cache->fallbackValid )
+	{
+		vec3_t fallbackMovement;
+		VectorSubtract( sampleOrigin, cache->fallbackOrigin, fallbackMovement );
+		if( VectorLength( fallbackMovement ) > Q_max( cache->rayOffset * 2.0f, 4.0f ))
+		{
+			cache->fallbackValid = false;
+			cache->fallbackAnimated = false;
+			VectorClear( cache->fallbackColor );
+			VectorClear( cache->fallbackOrigin );
+			if( !cache->validMask )
+				cache->flags &= ~( STUDIO_AMBIENT_VALID | STUDIO_AMBIENT_ANIMATED | STUDIO_AMBIENT_STATIC );
+		}
+	}
+
 	if( cache->flags & STUDIO_AMBIENT_VALID )
 	{
 		vec3_t sampleMovement;
@@ -1010,6 +1034,7 @@ static void R_StudioAmbientSampleAxis( cached_ambient_cube_t *cache, int axis, d
 	if( status == 2 )
 	{
 		VectorCopy( fresh, cache->fallbackColor );
+		VectorCopy( cache->sampleOrigin, cache->fallbackOrigin );
 		cache->fallbackValid = true;
 		cache->fallbackAnimated = animated;
 	}
@@ -1084,6 +1109,7 @@ static void R_StudioAmbientSampleAll( cached_ambient_cube_t *cache, double now, 
 		{
 			fallbackMask |= BIT( axis );
 			VectorCopy( fresh[axis], cache->fallbackColor );
+			VectorCopy( cache->sampleOrigin, cache->fallbackOrigin );
 			cache->fallbackValid = true;
 			cache->fallbackAnimated = animated;
 			if( animated ) animatedMask |= BIT( axis );
