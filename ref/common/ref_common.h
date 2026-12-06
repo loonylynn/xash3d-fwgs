@@ -83,7 +83,7 @@ void R_PushDlightsForBmodel( model_t *model, int framecount, const matrix4x4 obj
 int R_PushDlights( model_t *model, int framecount );
 colorVec R_LightVec( const vec3_t start, const vec3_t end, vec3_t lspot, vec3_t lvec );
 colorVec R_LightPoint( const vec3_t p0 );
-colorVec R_LightPointEx( const vec3_t p0, qboolean *animated );
+colorVec R_LightPointEx( const vec3_t p0, qboolean *valid, qboolean *animated );
 qboolean R_LightSampleDir( const vec3_t start, const vec3_t dir, float maxdist, colorVec *out, qboolean *animated );
 void R_EntityDynamicLight( cl_entity_t *ent, alight_t *plight, qboolean draw_world, double time, vec3_t lightspot, vec3_t lightvec );
 void R_EntityDynamicLightAtOrigin( cl_entity_t *ent, alight_t *plight, qboolean draw_world, double time, vec3_t lightspot, vec3_t lightvec, const vec3_t sampleOrigin );

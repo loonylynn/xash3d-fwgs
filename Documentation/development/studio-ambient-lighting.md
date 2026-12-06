@@ -47,10 +47,14 @@ they return to directional refinement when they re-enter the near range.
 
 Rays scale their offset and length from the entity's bounds. A solid start is
 nudged toward the entity origin and uses a point-light fallback if it remains
-solid. Sky, unlit surfaces, and misses are rejected as directional samples;
-missing directions use the average of valid directions or the cached point
-fallback. Samples are squared into linear space and blended with a time-based
-exponential interpolation.
+solid. The point sampler reports whether its downward ray reached a surface
+with usable lightmap samples; no-lightdata returns, sky, unlightmapped surfaces,
+and misses do not validate a point fallback. Sky, unlit surfaces, and misses
+are rejected as directional samples; missing directions use the average of
+valid directions or a separately tracked valid point fallback. If neither a
+directional sample nor a point fallback is valid, the ambient cube remains
+invalid and the legacy studio lighting path is used. Samples are squared into
+linear space and blended with a time-based exponential interpolation.
 
 ### Diagnostic cvars
 

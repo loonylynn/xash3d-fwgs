@@ -207,6 +207,7 @@ typedef struct cached_ambient_cube_s
 	uint flags;
 	qboolean seenMotion;
 	qboolean poseOriginValid;
+	qboolean fallbackValid;
 	qboolean fallbackAnimated;
 } cached_ambient_cube_t;
 
@@ -463,12 +464,33 @@ static void R_StudioAmbientToLinear( const colorVec color, vec3_t out )
 
 static void R_StudioAmbientPointCube( cached_ambient_cube_t *cache, const vec3_t origin, double now, qboolean snap )
 {
+	qboolean valid = false;
 	qboolean animated = false;
-	colorVec point = R_LightPointEx( origin, &animated );
+	colorVec point = R_LightPointEx( origin, &valid, &animated );
 	vec3_t target;
-	R_StudioAmbientToLinear( point, target );
 
+	/*
+	 * A point fallback is only usable when the downward trace reached a
+	 * surface with lightmap samples. In particular, the no-lightdata white
+	 * return and sky/unlightmapped hits must not validate an ambient cube.
+	 */
+	if( !valid )
+	{
+		cache->fallbackValid = false;
+		cache->fallbackAnimated = false;
+		cache->validMask = 0;
+		cache->animatedMask = 0;
+		cache->sampledAxisMask = 0;
+		cache->flags &= ~( STUDIO_AMBIENT_VALID | STUDIO_AMBIENT_ANIMATED |
+			STUDIO_AMBIENT_STATIC | STUDIO_AMBIENT_FAR_LOD );
+		cache->sampleTime = now;
+		VectorCopy( origin, cache->lastSampleOrigin );
+		return;
+	}
+
+	R_StudioAmbientToLinear( point, target );
 	VectorCopy( target, cache->fallbackColor );
+	cache->fallbackValid = true;
 	cache->fallbackAnimated = animated ? true : false;
 	cache->validMask = 0;
 	cache->animatedMask = animated ? STUDIO_AMBIENT_ALL_AXES : 0;
@@ -634,7 +656,7 @@ static void R_StudioAmbientDumpDrawLighting( const cl_entity_t *entity )
 		FBitSet( entity->curstate.effects, EF_INVLIGHT ) ? -8.0f : 8.0f;
 
 	gEngfuncs.Con_Printf(
-		"[studio lighting] draw ent=%d modelindex=%d renderer=%s cube-enabled=%d ambient=%.2f shade=%.2f entity-origin=(%.2f %.2f %.2f) scalar-start=(%.2f %.2f %.2f) lightspot=(%.2f %.2f %.2f) lightvec=(%.3f %.3f %.3f) lightcolor=(%.3f %.3f %.3f) local-lights=%d cube-valid=%d valid-mask=0x%02x sampled-mask=0x%02x animated-mask=0x%02x flags=0x%02x sample-origin=(%.2f %.2f %.2f) fallback-linear=(%.4f %.4f %.4f).\n",
+		"[studio lighting] draw ent=%d modelindex=%d renderer=%s cube-enabled=%d ambient=%.2f shade=%.2f entity-origin=(%.2f %.2f %.2f) scalar-start=(%.2f %.2f %.2f) lightspot=(%.2f %.2f %.2f) lightvec=(%.3f %.3f %.3f) lightcolor=(%.3f %.3f %.3f) local-lights=%d cube-valid=%d valid-mask=0x%02x sampled-mask=0x%02x animated-mask=0x%02x flags=0x%02x sample-origin=(%.2f %.2f %.2f) fallback-valid=%d fallback-linear=(%.4f %.4f %.4f).\n",
 		entity->index,
 		entity->curstate.modelindex,
 		R_StudioRendererName( entity ),
@@ -653,6 +675,7 @@ static void R_StudioAmbientDumpDrawLighting( const cl_entity_t *entity )
 		(unsigned int)cache->animatedMask,
 		(unsigned int)cache->flags,
 		cache->sampleOrigin[0], cache->sampleOrigin[1], cache->sampleOrigin[2],
+		cache->fallbackValid ? 1 : 0,
 		cache->fallbackColor[0], cache->fallbackColor[1], cache->fallbackColor[2]
 	);
 
@@ -938,11 +961,14 @@ static int R_StudioAmbientTraceAxis( cached_ambient_cube_t *cache, int axis, vec
 			}
 			if( leaf && leaf->contents == CONTENTS_SOLID )
 			{
+				qboolean fallbackValid = false;
 				qboolean fallbackAnimated = false;
-				colorVec point = R_LightPointEx( cache->sampleOrigin, &fallbackAnimated );
+				colorVec point = R_LightPointEx( cache->sampleOrigin, &fallbackValid, &fallbackAnimated );
+				if( !fallbackValid )
+					return 0;
 				R_StudioAmbientToLinear( point, color );
 				if( animated ) *animated = fallbackAnimated;
-				return 2; // point fallback, not a valid directional ray
+				return 2; // valid point fallback, not a valid directional ray
 			}
 		}
 	}
@@ -969,8 +995,10 @@ static void R_StudioAmbientAverageValid( const cached_ambient_cube_t *cache, int
 	}
 	if( count )
 		VectorScale( average, 1.0f / count, average );
-	else
+	else if( cache->fallbackValid )
 		VectorCopy( cache->fallbackColor, average );
+	else
+		VectorClear( average );
 }
 
 static void R_StudioAmbientSampleAxis( cached_ambient_cube_t *cache, int axis, double now, qboolean snap )
@@ -982,6 +1010,7 @@ static void R_StudioAmbientSampleAxis( cached_ambient_cube_t *cache, int axis, d
 	if( status == 2 )
 	{
 		VectorCopy( fresh, cache->fallbackColor );
+		cache->fallbackValid = true;
 		cache->fallbackAnimated = animated;
 	}
 
@@ -1024,6 +1053,10 @@ static void R_StudioAmbientSampleAxis( cached_ambient_cube_t *cache, int axis, d
 	cache->axisSampleTime[axis] = now;
 	cache->sampleTime = now;
 	VectorCopy( cache->sampleOrigin, cache->lastSampleOrigin );
+	if( cache->validMask || cache->fallbackValid )
+		cache->flags |= STUDIO_AMBIENT_VALID;
+	else
+		cache->flags &= ~( STUDIO_AMBIENT_VALID | STUDIO_AMBIENT_STATIC );
 	if( cache->animatedMask )
 		cache->flags |= STUDIO_AMBIENT_ANIMATED;
 	else
@@ -1068,8 +1101,10 @@ static void R_StudioAmbientSampleAll( cached_ambient_cube_t *cache, double now, 
 	}
 	if( validCount )
 		VectorScale( average, 1.0f / validCount, average );
-	else
+	else if( cache->fallbackValid )
 		VectorCopy( cache->fallbackColor, average );
+	else
+		VectorClear( average );
 
 	for( int axis = 0; axis < STUDIO_AMBIENT_AXES; axis++ )
 	{
@@ -1096,7 +1131,10 @@ static void R_StudioAmbientSampleAll( cached_ambient_cube_t *cache, double now, 
 	cache->flags &= ~STUDIO_AMBIENT_FAR_LOD;
 	cache->sampleTime = now;
 	VectorCopy( cache->sampleOrigin, cache->lastSampleOrigin );
-	cache->flags |= STUDIO_AMBIENT_VALID;
+	if( validMask || fallbackMask || cache->fallbackValid )
+		cache->flags |= STUDIO_AMBIENT_VALID;
+	else
+		cache->flags &= ~( STUDIO_AMBIENT_VALID | STUDIO_AMBIENT_STATIC );
 	if( animatedMask )
 		cache->flags |= STUDIO_AMBIENT_ANIMATED;
 	else
