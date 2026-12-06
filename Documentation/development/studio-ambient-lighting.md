@@ -36,6 +36,24 @@ renderer initialization and map changes. A backwards client-time jump invalidate
 the temporal state so the next scheduled sample snaps instead of blending across
 a demo rewind.
 
+A second, bounded spatial cache shares individual **successful directional
+BSP samples** between nearby studio entities. It stores up to 512 samples; each
+record belongs to one world-space sample origin, one of the six world axes, and
+the BSP leaf containing that origin. A lookup considers up to the four nearest
+recent records for the same axis and same leaf, blending them with inverse-square
+distance weights. Keeping lookups within the same non-solid BSP leaf avoids
+reusing a nearby room's samples through a wall or across a leaf boundary. Samples
+from animated light styles expire after 0.25 seconds; static samples use a
+bounded age based on the stationary-cache refresh interval. The cache uses an
+LRU replacement policy when full and is cleared on renderer/map reset.
+
+Only directly traced lightmap samples enter the shared cache. Point fallbacks,
+solid-start fallback values, and directions synthesized by averaging other
+axes are not promoted as source data. Each entity separately tracks directly
+traced axes and spatially interpolated axes, so diagnostics can distinguish
+local measurements from shared results. Spatial lookups do not consume the BSP
+trace budget; only actual directional or point-light traces are counted.
+
 The per-frame scheduler uses a bounded top-K selection rather than a full sort.
 Its score combines projected-size approximation, velocity, and sample age.
 Incomplete cubes receive an age bonus until all six directions have been
@@ -63,14 +81,18 @@ linear space and blended with a time-based exponential interpolation.
 | `r_studio_ambient_budget` | `12` | Maximum logical BSP light traces per rendered frame |
 | `r_studio_ambient_far_dist` | `2048` | Distance beyond which one point sample is used for all six axes |
 | `r_studio_ambient_static_interval` | `2.0` | Minimum refresh interval for completed stationary caches |
+| `r_studio_ambient_spatial_cache` | `1` | Enable reuse of recent BSP-derived direction samples between nearby studio entities |
+| `r_studio_ambient_spatial_dist` | `128` | Maximum world-unit distance for a shared spatial lookup |
 | `r_studio_ambient_cube` | `1` | Consume sampled ambient cubes in studio-model shading |
 | `r_studio_lighting_debug` | `0` | Draw six sample rays and print scheduler/draw-lighting diagnostics |
 | `r_studio_lighting_debug_entity` | `-1` | Entity index for detailed draw diagnostics; `-1` for all |
 
 To inspect sampling and draw-time lighting, set `r_studio_lighting_debug 1`.
-The console reports scheduler counters, scalar lighting values, carrier and
-light-trace positions, the six cached RGB directions, and the actual ambient
-cube enable/cache state used by the draw path. Set
+The console reports scheduler counters, spatial-cache hits/stores/entry count,
+scalar lighting values, carrier and light-trace positions, the six cached RGB
+directions, and the actual ambient cube enable/cache state used by the draw path.
+The draw line's `valid-mask` identifies locally traced directions, while
+`spatial-mask` identifies directions filled from the shared cache. Set
 `r_studio_lighting_debug_entity -1` to include all entity indices; non-studio
 entities are labelled with their model type and draw pass.
 
@@ -127,10 +149,12 @@ baseline.
 
 ## Verification status
 
-The sampling/cache, CPU ambient-cube shading, and articulated ragdoll anchor
-changes are present in the feature branch. They have not yet been built or
-runtime-tested in this work session. Verify that the debug rays originate near
-the ragdoll pelvis, follow the body as it settles or moves, and refresh lighting
-without exceeding the configured trace budget. Also verify a model without a
-recognizable pelvis falls back cleanly to its bounds center and that ordinary
-NPCs and the viewmodel retain their previous behavior.
+The per-entity directional sampler, CPU ambient-cube shading, and articulated
+ragdoll anchor have already been built and runtime-tested in the feature branch.
+The shared spatial cache is the newest addition and still requires a local build
+and runtime validation. Verify that nearby entities report nonzero
+`spatial-hits`, that `spatial-mask` is populated when shared data is used, and
+that the actual `traces` count stays within `r_studio_ambient_budget`. Compare
+with `r_studio_ambient_spatial_cache 0` to confirm the direct-sampling baseline
+still works. Also verify that ordinary NPCs, dropped items, and the viewmodel
+retain their previous behavior.
