@@ -179,6 +179,7 @@ typedef struct cached_ambient_cube_s
 	vec3_t fallbackColor;
 	vec3_t sampleOrigin;
 	vec3_t lastSampleOrigin;
+	vec3_t poseOrigin;
 	vec3_t entityOrigin;
 	vec3_t lastSeenOrigin;
 	vec3_t lastSeenAngles;
@@ -203,6 +204,7 @@ typedef struct cached_ambient_cube_s
 	uint sampledAxisMask;
 	uint flags;
 	qboolean seenMotion;
+	qboolean poseOriginValid;
 	qboolean fallbackAnimated;
 } cached_ambient_cube_t;
 
@@ -806,6 +808,10 @@ static void R_StudioAmbientCollect( cl_entity_t *entity )
 		cache->seenMotion = false;
 	}
 
+	/* Keep the last articulated sample anchor between collection and pose setup. */
+	if(( entity->curstate.iuser4 == 1 || R_StudioHasClientRagdollPose( entity )) && cache->poseOriginValid )
+		VectorCopy( cache->poseOrigin, sampleOrigin );
+
 	float speed = 0.0f;
 	if( cache->seenMotion )
 	{
@@ -858,8 +864,11 @@ static void R_StudioAmbientCollect( cl_entity_t *entity )
 		if( VectorLength( sampleMovement ) > radius * 4.0f + 1.0f )
 			cache->flags |= STUDIO_AMBIENT_TELEPORT;
 	}
-	VectorCopy( entityOrigin, cache->entityOrigin );
 	VectorCopy( sampleOrigin, cache->sampleOrigin );
+	if(( entity->curstate.iuser4 == 1 || R_StudioHasClientRagdollPose( entity )) && cache->poseOriginValid )
+		VectorCopy( cache->poseOrigin, cache->entityOrigin );
+	else
+		VectorCopy( entityOrigin, cache->entityOrigin );
 
 	vec3_t toViewer;
 	VectorSubtract( sampleOrigin, RI.rvp.vieworigin, toViewer );
@@ -2007,6 +2016,63 @@ Studio ambient pose tracking
 
 ====================
 */
+
+/*
+ * Prefer the pelvis/hips joint as the environmental lighting anchor for
+ * articulated ragdolls. Bone transforms are already in world space here,
+ * after the renderer has applied the final interpolated client/Jolt pose.
+ * Models without a recognizable pelvis fall back to the existing bounds
+ * center rather than guessing from arbitrary limb positions.
+ */
+static qboolean R_StudioAmbientBoneNameContains( const char *name, const char *token )
+{
+	if( !name || !token || !*token )
+		return false;
+
+	const size_t tokenLength = strlen( token );
+	for( const char *cursor = name; *cursor; ++cursor )
+	{
+		if( !Q_strnicmp( cursor, token, tokenLength ))
+			return true;
+	}
+	return false;
+}
+
+static qboolean R_StudioAmbientPoseOrigin( int numBones, vec3_t origin )
+{
+	if( !m_pStudioHeader || numBones <= 0 )
+		return false;
+
+	mstudiobone_t *bones = (mstudiobone_t *)((byte *)m_pStudioHeader + m_pStudioHeader->boneindex);
+	int pelvis = -1;
+	int hips = -1;
+	int torso = -1;
+
+	for( int i = 0; i < numBones; ++i )
+	{
+		const char *name = bones[i].name;
+		if( R_StudioAmbientBoneNameContains( name, "pelvis" ))
+		{
+			pelvis = i;
+			break;
+		}
+		if( hips < 0 && ( R_StudioAmbientBoneNameContains( name, "hips" ) ||
+			R_StudioAmbientBoneNameContains( name, "hip" )))
+			hips = i;
+		if( torso < 0 && ( R_StudioAmbientBoneNameContains( name, "spine" ) ||
+			R_StudioAmbientBoneNameContains( name, "torso" ) ||
+			R_StudioAmbientBoneNameContains( name, "chest" )))
+			torso = i;
+	}
+
+	const int anchor = pelvis >= 0 ? pelvis : ( hips >= 0 ? hips : torso );
+	if( anchor < 0 )
+		return false;
+
+	Matrix3x4_OriginFromMatrix( g_studio.bonestransform[anchor], origin );
+	return true;
+}
+
 static uint R_StudioAmbientHashPose( int numBones )
 {
 	uint hash = 2166136261u;
@@ -2042,7 +2108,30 @@ static void R_StudioAmbientObservePose( const cl_entity_t *entity, int numBones 
 		return;
 
 	const uint poseHash = R_StudioAmbientHashPose( numBones );
-	if( cache->poseHash && cache->poseHash != poseHash )
+	const qboolean poseChanged = cache->poseHash && cache->poseHash != poseHash;
+
+	if(( entity->curstate.iuser4 == 1 || R_StudioHasClientRagdollPose( entity )) )
+	{
+		vec3_t poseOrigin;
+		if( R_StudioAmbientPoseOrigin( numBones, poseOrigin ))
+		{
+			vec3_t movement;
+			VectorSubtract( poseOrigin, cache->poseOrigin, movement );
+			const float moved = cache->poseOriginValid ? VectorLength( movement ) : 0.0f;
+			if( !cache->poseOriginValid || moved > 0.125f )
+			{
+				if( cache->poseOriginValid && moved > cache->boundsRadius * 4.0f + 1.0f )
+					cache->flags |= STUDIO_AMBIENT_TELEPORT;
+
+				VectorCopy( poseOrigin, cache->poseOrigin );
+				VectorCopy( poseOrigin, cache->sampleOrigin );
+				VectorCopy( poseOrigin, cache->entityOrigin );
+				cache->poseOriginValid = true;
+			}
+		}
+	}
+
+	if( poseChanged )
 	{
 		/* The model root can remain fixed while a physics-driven skeleton moves. */
 		cache->lastMotionTime = g_studioAmbientNow;
@@ -2057,6 +2146,9 @@ static void R_StudioAmbientObservePose( const cl_entity_t *entity, int numBones 
 			if( candidate->cacheIndex != index )
 				continue;
 			candidate->speed = Q_max( candidate->speed, cache->motionSpeed );
+			vec3_t toViewer;
+			VectorSubtract( cache->sampleOrigin, RI.rvp.vieworigin, toViewer );
+			candidate->distance = VectorLength( toViewer );
 			float age = ( cache->flags & STUDIO_AMBIENT_VALID ) ?
 				(float)( g_studioAmbientNow - cache->sampleTime ) :
 				(float)( g_studioAmbientNow - cache->firstVisibleTime );
