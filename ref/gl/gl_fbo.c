@@ -1949,7 +1949,7 @@ void GL_ApplyFilmGrain( void )
 #if XASH_GL_STATIC
 	pglUseProgramObjectARB( 0 );
 #else
-	GL2_SetFilmGrainEffect( false, 0.0f, 0.0f );
+	GL2_SetFilmGrainEffect( false, 0.0f, 0.0f, 0.0f );
 #endif
 
 	/* Restore state expected by the regular 2D interface. */

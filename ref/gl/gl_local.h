@@ -867,6 +867,7 @@ extern convar_t r_classic_dof_level;
 extern convar_t r_classic_dof_depth;
 extern convar_t r_film_grain;
 extern convar_t r_film_grain_strength;
+extern convar_t r_film_grain_softness;
 
 //
 // engine shared convars
