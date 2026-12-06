@@ -13,6 +13,9 @@ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 GNU General Public License for more details.
 */
 
+#include <stdint.h>
+#include <stdlib.h>
+
 #include "gl_local.h"
 
 #if !XASH_GLES || !XASH_GL_STATIC
@@ -33,10 +36,23 @@ static GLint s_temporalLocDepthTolerance = -1;
 
 #define TEMPORAL_VIEWMODEL_STENCIL_BIT 0x01u
 
+static qboolean s_filmGrainSourceFailed;
+
+#if XASH_GL_STATIC
+static qboolean s_filmGrainFailed;
+static GLuint s_filmGrainProgram;
+static GLint s_filmGrainLocStrength = -1;
+static GLint s_filmGrainLocSoftness = -1;
+static GLint s_filmGrainLocFrame = -1;
+static GLint s_filmGrainLocScene = -1;
+#endif
+
 static void GL_FreeTemporalProgram( void );
 static void GL_FreeTemporalResources( void );
 static void GL_FreeClassicDOFResources( void );
+static void GL_FreeFilmGrainResources( void );
 static qboolean GL_EnsureClassicDOFSource( int width, int height );
+static qboolean GL_EnsureFilmGrainSource( int width, int height );
 static void GL_TemporalDebugDrainErrors( const char *stage, unsigned int stageBit );
 
 static void GL_FreeRenderTarget( gl_rendertarget_t *target )
@@ -403,6 +419,33 @@ static qboolean GL_EnsureClassicDOFSource( int width, int height )
 	return true;
 }
 
+static qboolean GL_EnsureFilmGrainSource( int width, int height )
+{
+	gl_rendertarget_t *source = &tr.targets.film_grain_source;
+
+	if( width <= 0 || height <= 0 || s_filmGrainSourceFailed )
+		return false;
+
+	if( source->fbo && source->texnum &&
+		source->width == width && source->height == height )
+		return true;
+
+	GL_FreeRenderTarget( source );
+
+	if( !GL_CreateRenderTarget(
+			source, "*fbo_film_grain_source",
+			width, height, 0, RT_COLOR_TEXTURE ) )
+	{
+		s_filmGrainSourceFailed = true;
+		gEngfuncs.Con_Printf(
+			S_WARN "Film grain: couldn't create source target\n" );
+		return false;
+	}
+
+	return true;
+}
+
+
 /*
 ================
 GL_FreeRenderTargets
@@ -412,6 +455,7 @@ deletes all render targets, rendering goes directly to the window afterwards
 */
 void GL_FreeRenderTargets( void )
 {
+	GL_FreeFilmGrainResources();
 	GL_FreeClassicDOFResources();
 	GL_FreeTemporalResources();
 	GL_FreeRenderTarget( &tr.targets.msaa );
@@ -494,7 +538,8 @@ void GL_CheckRenderTargets( void )
 	float blurStrength = bound( 0.0f, r_temporal_feedback.value, 0.95f );
 	qboolean blurWanted = blurStrength > 0.0001f;
 	qboolean dofWanted = r_classic_dof.value > 0.0001f;
-	qboolean wanted = scale != 1.0f || blurWanted || dofWanted;
+	qboolean grainWanted = r_film_grain.value > 0.0001f;
+	qboolean wanted = scale != 1.0f || blurWanted || dofWanted || grainWanted;
 
 	GL_GetWindowSize( &width, &height );
 
@@ -503,6 +548,9 @@ void GL_CheckRenderTargets( void )
 
 	if( !dofWanted )
 		GL_FreeClassicDOFResources();
+
+	if( !grainWanted )
+		GL_FreeFilmGrainResources();
 
 	if( FBitSet( r_scene_scale.flags, FCVAR_CHANGED ))
 	{
@@ -531,6 +579,8 @@ void GL_CheckRenderTargets( void )
 	        	GL_EnsureTemporalHistory( width, height );
 		if( dofWanted )
 			GL_EnsureClassicDOFSource( scene_width, scene_height );
+		if( grainWanted )
+			GL_EnsureFilmGrainSource( width, height );
 
 		pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
 		glState.sceneTargetDrawn = false;
@@ -566,6 +616,8 @@ void GL_CheckRenderTargets( void )
 		GL_EnsureTemporalHistory( width, height );
 	if( dofWanted )
 		GL_EnsureClassicDOFSource( scene_width, scene_height );
+	if( grainWanted )
+		GL_EnsureFilmGrainSource( width, height );
 	gEngfuncs.Con_Reportf( "%s: scene %dx%d (%dx MSAA), screen %dx%d\n", __func__, scene_width, scene_height, samples, width, height );
 
 	pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
@@ -1546,6 +1598,369 @@ static void GL_DrawClassicDOFOverlay(
 		pglTexCoord2f( 0.0f, 0.0f );
 		pglVertex2f( offsetX, height + offsetY );
 	pglEnd();
+}
+
+
+#if XASH_GL_STATIC
+static const char s_filmGrainVertexShader[] =
+	"#version 120\n"
+	"varying vec2 vTexCoord;\n"
+	"void main()\n"
+	"{\n"
+	"    gl_Position = ftransform();\n"
+	"    vTexCoord = gl_MultiTexCoord0.st;\n"
+	"}\n";
+
+static const char s_filmGrainFragmentShader[] =
+	"#version 120\n"
+	"uniform sampler2D uScene;\n"
+	"uniform float uFilmGrainStrength;\n"
+"uniform float uFilmGrainSoftness;\n"
+	"uniform float uFilmGrainFrame;\n"
+	"varying vec2 vTexCoord;\n"
+	"float FilmGrainHash(vec2 p, float frame)\n"
+	"{\n"
+	"    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973) +\n"
+	"                    frame * vec3(0.754877666, 0.569840296, 0.438289));\n"
+	"    p3 += dot(p3, p3.yzx + 33.33);\n"
+	"    return fract((p3.x + p3.y) * p3.z);\n"
+	"}\n"
+	"\n"
+	"float FilmGrainGaussian(vec2 p, float frame, vec2 seed)\n"
+	"{\n"
+	"    float sum = 0.0;\n"
+	"    sum += FilmGrainHash(p + seed + vec2(0.0, 0.0), frame);\n"
+	"    sum += FilmGrainHash(p + seed + vec2(19.19, 73.71), frame);\n"
+	"    sum += FilmGrainHash(p + seed + vec2(113.17, 27.41), frame);\n"
+	"    sum += FilmGrainHash(p + seed + vec2(71.83, 149.29), frame);\n"
+	"    return (sum - 2.0) * 1.7320508;\n"
+	"}\n"
+	"\n"
+	"float FilmGrainValueNoise(vec2 p, float frame, vec2 seed)\n"
+	"{\n"
+	"    vec2 cell = floor(p);\n"
+	"    vec2 f = fract(p);\n"
+	"    f = f * f * (3.0 - 2.0 * f);\n"
+	"    float a = FilmGrainHash(cell + seed, frame);\n"
+	"    float b = FilmGrainHash(cell + vec2(1.0, 0.0) + seed, frame);\n"
+	"    float c = FilmGrainHash(cell + vec2(0.0, 1.0) + seed, frame);\n"
+	"    float d = FilmGrainHash(cell + vec2(1.0, 1.0) + seed, frame);\n"
+	"    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);\n"
+	"}\n"
+	"\n"
+	"vec2 FilmGrainRotate(vec2 p, float c, float s)\n"
+	"{\n"
+	"    return vec2(c * p.x - s * p.y, s * p.x + c * p.y);\n"
+	"}\n"
+	"\n"
+	"float FilmGrainSRGBToLinear(float c)\n"
+	"{\n"
+	"    if (c <= 0.04045)\n"
+	"        return c * (1.0 / 12.92);\n"
+	"    return pow((c + 0.055) * (1.0 / 1.055), 2.4);\n"
+	"}\n"
+	"\n"
+	"float FilmGrainLinearToSRGB(float c)\n"
+	"{\n"
+	"    c = max(c, 0.0);\n"
+	"    if (c <= 0.0031308)\n"
+	"        return c * 12.92;\n"
+	"    return 1.055 * pow(c, 1.0 / 2.4) - 0.055;\n"
+	"}\n"
+	"\n"
+	"vec3 FilmGrainDecodeSRGB(vec3 c)\n"
+	"{\n"
+	"    return vec3(\n"
+	"        FilmGrainSRGBToLinear(c.r),\n"
+	"        FilmGrainSRGBToLinear(c.g),\n"
+	"        FilmGrainSRGBToLinear(c.b));\n"
+	"}\n"
+	"\n"
+	"vec3 FilmGrainEncodeSRGB(vec3 c)\n"
+	"{\n"
+	"    return vec3(\n"
+	"        FilmGrainLinearToSRGB(c.r),\n"
+	"        FilmGrainLinearToSRGB(c.g),\n"
+	"        FilmGrainLinearToSRGB(c.b));\n"
+	"}\n"
+	"void main()\n"
+	"{\n"
+	"    vec4 sceneColor = texture2D(uScene, vTexCoord);\n"
+	"    vec2 pixel = floor(gl_FragCoord.xy);\n"
+	"    float frame = mod(uFilmGrainFrame, 4096.0);\n"
+	"    vec2 mediumPixel = FilmGrainRotate(pixel, 0.80, 0.60) * 0.25;\n"
+	"    vec2 coarsePixel = FilmGrainRotate(pixel, 0.9063078, -0.4226183) * 0.0625;\n"
+	"    float fine = FilmGrainGaussian(pixel, frame, vec2(0.0, 0.0));\n"
+"    float softness = clamp(uFilmGrainSoftness, 0.0, 1.0);\n"
+"    if (softness > 0.0001)\n"
+"    {\n"
+"        float softScale = mix(1.0, 6.0, softness);\n"
+"        vec2 softPixel = FilmGrainRotate(pixel, 0.8660254, 0.5) / softScale;\n"
+"        float softFine = (FilmGrainValueNoise(softPixel, frame, vec2(41.17, 93.31)) - 0.5) * 3.4641016;\n"
+"        fine = mix(fine, softFine, softness);\n"
+"    }\n"
+	"    float medium = (FilmGrainValueNoise(mediumPixel, frame, vec2(17.13, 71.77)) - 0.5) * 3.4641016;\n"
+	"    float coarse = (FilmGrainValueNoise(coarsePixel, frame, vec2(83.71, 29.37)) - 0.5) * 3.4641016;\n"
+	"    float noise = fine * 0.90 + medium * 0.30 + coarse * 0.15;\n"
+	"    float densityVariation = noise * (0.060 * uFilmGrainStrength);\n"
+	"    float transmission = pow(10.0, -densityVariation);\n"
+	"    vec3 linearColor = FilmGrainDecodeSRGB(sceneColor.rgb);\n"
+	"    linearColor = clamp(linearColor * transmission, 0.0, 1.0);\n"
+	"    vec3 outputColor = FilmGrainEncodeSRGB(linearColor);\n"
+	"    gl_FragColor = vec4(outputColor, sceneColor.a);\n"
+	"}\n";
+
+static GLuint GL_CompileFilmGrainShader( GLenum type, const char *source )
+{
+	GLuint shader = pglCreateShaderObjectARB( type );
+	if( !shader )
+		return 0;
+
+	const GLcharARB *shaderSource = (const GLcharARB *)source;
+	pglShaderSourceARB( shader, 1, &shaderSource, NULL );
+	pglCompileShaderARB( shader );
+
+	GLint compiled = 0;
+	pglGetObjectParameterivARB( shader, GL_OBJECT_COMPILE_STATUS_ARB, &compiled );
+	if( !compiled )
+	{
+		GLint logLength = 0;
+		pglGetObjectParameterivARB( shader, GL_OBJECT_INFO_LOG_LENGTH_ARB, &logLength );
+		if( logLength > 1 )
+		{
+			char log[2048] = { 0 };
+			GLsizei written = 0;
+			pglGetInfoLogARB( shader, sizeof( log ) - 1, &written, (GLcharARB *)log );
+			gEngfuncs.Con_Printf( S_WARN "Film grain shader compile error:\\n%s\\n", log );
+		}
+		pglDeleteObjectARB( shader );
+		return 0;
+	}
+
+	return shader;
+}
+
+
+static qboolean GL_EnsureFilmGrainProgram( void )
+{
+	GLuint vertexShader;
+	GLuint fragmentShader;
+	GLuint program;
+	GLint linked = 0;
+
+	if( s_filmGrainFailed )
+		return false;
+	if( s_filmGrainProgram )
+		return true;
+
+	if( !GL_Support( GL_SHADER_OBJECTS_EXT ) || !GL_Support( GL_SHADER_GLSL100_EXT ))
+	{
+		gEngfuncs.Con_Printf( S_WARN "Film grain requires GLSL support\\n" );
+		s_filmGrainFailed = true;
+		return false;
+	}
+
+	vertexShader = GL_CompileFilmGrainShader( GL_VERTEX_SHADER_ARB, s_filmGrainVertexShader );
+	if( !vertexShader )
+	{
+		s_filmGrainFailed = true;
+		return false;
+	}
+
+	fragmentShader = GL_CompileFilmGrainShader( GL_FRAGMENT_SHADER_ARB, s_filmGrainFragmentShader );
+	if( !fragmentShader )
+	{
+		pglDeleteObjectARB( vertexShader );
+		s_filmGrainFailed = true;
+		return false;
+	}
+
+	program = pglCreateProgramObjectARB();
+	if( !program )
+	{
+		pglDeleteObjectARB( vertexShader );
+		pglDeleteObjectARB( fragmentShader );
+		s_filmGrainFailed = true;
+		return false;
+	}
+
+	pglAttachObjectARB( program, vertexShader );
+	pglAttachObjectARB( program, fragmentShader );
+	pglLinkProgramARB( program );
+	pglDeleteObjectARB( vertexShader );
+	pglDeleteObjectARB( fragmentShader );
+	pglGetObjectParameterivARB( program, GL_OBJECT_LINK_STATUS_ARB, &linked );
+
+	if( !linked )
+	{
+		GLint logLength = 0;
+		pglGetObjectParameterivARB( program, GL_OBJECT_INFO_LOG_LENGTH_ARB, &logLength );
+		if( logLength > 1 )
+		{
+			char log[2048] = { 0 };
+			GLsizei written = 0;
+			pglGetInfoLogARB( program, sizeof( log ) - 1, &written, (GLcharARB *)log );
+			gEngfuncs.Con_Printf( S_WARN "Film grain program link error:\\n%s\\n", log );
+		}
+		pglDeleteObjectARB( program );
+		s_filmGrainFailed = true;
+		return false;
+	}
+
+	s_filmGrainProgram = program;
+	s_filmGrainLocStrength = pglGetUniformLocationARB( program, "uFilmGrainStrength" );
+	s_filmGrainLocSoftness = pglGetUniformLocationARB( program, "uFilmGrainSoftness" );
+	s_filmGrainLocFrame = pglGetUniformLocationARB( program, "uFilmGrainFrame" );
+	s_filmGrainLocScene = pglGetUniformLocationARB( program, "uScene" );
+
+	if( s_filmGrainLocStrength < 0 || s_filmGrainLocSoftness < 0 || s_filmGrainLocFrame < 0 || s_filmGrainLocScene < 0 )
+	{
+		pglDeleteObjectARB( program );
+		s_filmGrainProgram = 0;
+		s_filmGrainFailed = true;
+		return false;
+	}
+
+	pglUseProgramObjectARB( program );
+	pglUniform1iARB( s_filmGrainLocScene, 0 );
+	pglUseProgramObjectARB( 0 );
+
+	return true;
+}
+#endif
+
+
+/*
+================
+GL_FreeFilmGrainResources
+
+releases the standalone film grain program in static builds
+================
+*/
+static void GL_FreeFilmGrainResources( void )
+{
+	GL_FreeRenderTarget( &tr.targets.film_grain_source );
+	s_filmGrainSourceFailed = false;
+#if XASH_GL_STATIC
+	if( s_filmGrainProgram && GL_Support( GL_SHADER_OBJECTS_EXT ))
+		pglDeleteObjectARB( s_filmGrainProgram );
+
+	s_filmGrainProgram = 0;
+	s_filmGrainLocStrength = -1;
+	s_filmGrainLocSoftness = -1;
+	s_filmGrainLocFrame = -1;
+	s_filmGrainLocScene = -1;
+	s_filmGrainFailed = false;
+#endif
+}
+
+
+/*
+================
+GL_ApplyFilmGrain
+
+draws procedural multi-scale monochrome grain after temporal feedback,
+without CPU noise generation or per-frame texture uploads
+================
+*/
+void GL_ApplyFilmGrain( void )
+{
+	const gl_rendertarget_t *screen = &tr.targets.screen;
+	const gl_rendertarget_t *source = &tr.targets.film_grain_source;
+	float strength = bound( 0.0f, r_film_grain_strength.value, 1.0f );
+	float softness = bound( 0.0f, r_film_grain_softness.value, 1.0f );
+	float frame = (float)((uint32_t)tr.realframecount & 4095u);
+	GLint oldCull;
+	matrix4x4 projection;
+	matrix4x4 modelview;
+
+	if( r_film_grain.value <= 0.0001f || strength <= 0.0001f )
+		return;
+
+	if( !GL_RenderTargetsActive() || !screen->fbo || !screen->texnum ||
+		!source->fbo || !source->texnum || s_filmGrainSourceFailed )
+		return;
+
+#if XASH_GL_STATIC
+	if( !GL_EnsureFilmGrainProgram() )
+		return;
+#endif
+
+	/* Snapshot the completed scene before sampling it in the density pass. */
+	GL_BindScreenTarget();
+	GL_BlitTarget(
+		screen, source->fbo, 0, 0,
+		screen->width, screen->height, GL_NEAREST );
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+
+	GL_Bind( XASH_TEXTURE0, source->texnum );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+
+#if !XASH_GL_STATIC
+	/* Keep shader selection and program-cache state inside the GL2 shim. */
+	if( !GL2_SetFilmGrainEffect( true, strength, softness, frame ))
+	{
+		GL_CleanupAllTextureUnits();
+		GL_SelectTexture( XASH_TEXTURE0 );
+		return;
+	}
+#endif
+
+	pglViewport( 0, 0, screen->width, screen->height );
+
+	Matrix4x4_CreateOrtho( projection, 0, screen->width, screen->height, 0, -99999, 99999 );
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( projection );
+
+	Matrix4x4_LoadIdentity( modelview );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( modelview );
+
+	oldCull = glState.faceCull;
+	GL_Cull( GL_NONE );
+	pglDisable( GL_DEPTH_TEST );
+	pglDepthMask( GL_FALSE );
+	pglDisable( GL_SCISSOR_TEST );
+	pglDisable( GL_STENCIL_TEST );
+	pglDisable( GL_ALPHA_TEST );
+	pglDisable( GL_FOG );
+	pglDisable( GL_BLEND );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+
+#if XASH_GL_STATIC
+	pglUseProgramObjectARB( s_filmGrainProgram );
+	pglUniform1fARB( s_filmGrainLocStrength, strength );
+	pglUniform1fARB( s_filmGrainLocSoftness, softness );
+	pglUniform1fARB( s_filmGrainLocFrame, frame );
+#endif
+
+	pglBegin( GL_QUADS );
+		pglTexCoord2f( 0.0f, 1.0f );
+		pglVertex2f( 0.0f, 0.0f );
+		pglTexCoord2f( 1.0f, 1.0f );
+		pglVertex2f( screen->width, 0.0f );
+		pglTexCoord2f( 1.0f, 0.0f );
+		pglVertex2f( screen->width, screen->height );
+		pglTexCoord2f( 0.0f, 0.0f );
+		pglVertex2f( 0.0f, screen->height );
+	pglEnd();
+
+#if XASH_GL_STATIC
+	pglUseProgramObjectARB( 0 );
+#else
+	GL2_SetFilmGrainEffect( false, 0.0f, 0.0f, 0.0f );
+#endif
+
+	/* Restore state expected by the regular 2D interface. */
+	pglDisable( GL_BLEND );
+	pglEnable( GL_DEPTH_TEST );
+	pglDepthMask( GL_TRUE );
+	GL_Cull( oldCull );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
+	GL_CleanupAllTextureUnits();
+	GL_SelectTexture( XASH_TEXTURE0 );
 }
 
 

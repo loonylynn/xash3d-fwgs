@@ -35,7 +35,7 @@ int VGL_ShimInit( void );
 void VGL_ShimShutdown( void );
 void VGL_ShimEndFrame( void );
 #endif
-#if !defined(XASH_GL_STATIC)
+#if !XASH_GL_STATIC
 #include "gl2_shim/gl2_shim.h"
 #endif
 #if XASH_PS4
@@ -206,6 +206,7 @@ typedef struct
 	gl_rendertarget_t msaa;   // 3D passes when multisampling, resolved into scene
 	gl_rendertarget_t scene;  // 3D passes, sized by r_scene_scale
 	gl_rendertarget_t screen; // 2D pass, sized like the window
+	gl_rendertarget_t film_grain_source; // copied scene for density-based grain
 	gl_rendertarget_t history; // previous composited frame
 	gl_rendertarget_t feedback_source; // current frame snapshot
 	gl_rendertarget_t classic_dof_source; // full-resolution captured image
@@ -377,6 +378,7 @@ void GL_BindScreenTarget( void );
 qboolean GL_CaptureTemporalDepth( void );
 void GL_ApplyTemporalFeedback( void );
 void GL_ApplyClassicDOF( void );
+void GL_ApplyFilmGrain( void );
 qboolean GL_BeginTemporalViewModelMask( void );
 void GL_EndTemporalViewModelMask( qboolean active );
 void GL_BindWindowTarget( void );
@@ -389,6 +391,7 @@ static inline void GL_BindScreenTarget( void ) { }
 static inline qboolean GL_CaptureTemporalDepth( void ) { return false; }
 static inline void GL_ApplyTemporalFeedback( void ) { }
 static inline void GL_ApplyClassicDOF( void ) { }
+static inline void GL_ApplyFilmGrain( void ) { }
 static inline qboolean GL_BeginTemporalViewModelMask( void ) { return false; }
 static inline void GL_EndTemporalViewModelMask( qboolean active ) { (void)active; }
 static inline void GL_BindWindowTarget( void ) { }
@@ -862,6 +865,9 @@ extern convar_t r_temporal_feedback;
 extern convar_t r_classic_dof;
 extern convar_t r_classic_dof_level;
 extern convar_t r_classic_dof_depth;
+extern convar_t r_film_grain;
+extern convar_t r_film_grain_strength;
+extern convar_t r_film_grain_softness;
 
 //
 // engine shared convars

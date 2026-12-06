@@ -1190,8 +1190,11 @@ void R_RenderFrame( const ref_viewpass_t *rvp )
 		GL_ApplyClassicDOF();
 
 	// Composite the completed 3D view, including the first-person viewmodel.
-	if( !FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW ))
+	if( !FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW | RF_DRAW_OVERVIEW ))
+	{
 		GL_ApplyTemporalFeedback();
+		GL_ApplyFilmGrain();
+	}
 
 	return;
 }
