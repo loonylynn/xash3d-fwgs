@@ -1078,6 +1078,10 @@ qboolean GL2_SetFilmGrainEffect( qboolean enabled, float strength, float frame )
 		return false;
 
 	GL2_FlushPrims();
+
+	if( enabled && !GL2_GetProg( BIT( GL2_ATTR_POS ) | BIT( GL2_FLAG_FILM_GRAIN )))
+		return false;
+
 	gl2wrap.film_grain = enabled;
 	gl2wrap.film_grain_strength = bound( 0.0f, strength, 1.0f );
 	gl2wrap.film_grain_frame = frame;
