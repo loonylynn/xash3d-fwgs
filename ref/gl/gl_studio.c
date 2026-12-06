@@ -1084,6 +1084,7 @@ static void R_StudioAmbientSampleAll( cached_ambient_cube_t *cache, double now, 
 		{
 			fallbackMask |= BIT( axis );
 			VectorCopy( fresh[axis], cache->fallbackColor );
+			cache->fallbackValid = true;
 			cache->fallbackAnimated = animated;
 			if( animated ) animatedMask |= BIT( axis );
 		}
