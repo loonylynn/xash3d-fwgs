@@ -72,6 +72,7 @@ typedef struct
 	GLint u3point;
 	int u3point_value;
 	GLint ufilmGrainStrength;
+	GLint ufilmGrainSoftness;
 	GLint ufilmGrainFrame;
 	GLint ufog;
 	GLint ufogparams;
@@ -107,6 +108,7 @@ static struct
 	GLfloat alpharef;
 	qboolean film_grain;
 	GLfloat film_grain_strength;
+	GLfloat film_grain_softness;
 	GLfloat film_grain_frame;
 	gl2wrap_prog_t progs[MAX_PROGS];
 	gl2wrap_prog_t *cur_prog;
@@ -380,6 +382,7 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	prog->u3point = pglGetUniformLocationARB( glprog, "u3PointMode" );
 	prog->u3point_value = -1;
 	prog->ufilmGrainStrength = pglGetUniformLocationARB( glprog, "uFilmGrainStrength" );
+	prog->ufilmGrainSoftness = pglGetUniformLocationARB( glprog, "uFilmGrainSoftness" );
 	prog->ufilmGrainFrame = pglGetUniformLocationARB( glprog, "uFilmGrainFrame" );
 	prog->ufog   = pglGetUniformLocationARB( glprog, "uFog" );
 	prog->ufogparams = pglGetUniformLocationARB( glprog, "uFogParams" );
@@ -470,6 +473,8 @@ static gl2wrap_prog_t *GL2_SetProg( const GLuint flags )
 		{
 			if( prog->ufilmGrainStrength >= 0 )
 				pglUniform1fARB( prog->ufilmGrainStrength, gl2wrap.film_grain_strength );
+			if( prog->ufilmGrainSoftness >= 0 )
+				pglUniform1fARB( prog->ufilmGrainSoftness, gl2wrap.film_grain_softness );
 			if( prog->ufilmGrainFrame >= 0 )
 				pglUniform1fARB( prog->ufilmGrainFrame, gl2wrap.film_grain_frame );
 		}
@@ -1072,7 +1077,7 @@ Flush pending geometry before changing the shader variant, so the shim's
 program cache remains synchronized.
 ================
 */
-qboolean GL2_SetFilmGrainEffect( qboolean enabled, float strength, float frame )
+qboolean GL2_SetFilmGrainEffect( qboolean enabled, float strength, float softness, float frame )
 {
 	if( !gl2wrap_init )
 		return false;
@@ -1084,6 +1089,7 @@ qboolean GL2_SetFilmGrainEffect( qboolean enabled, float strength, float frame )
 
 	gl2wrap.film_grain = enabled;
 	gl2wrap.film_grain_strength = bound( 0.0f, strength, 1.0f );
+	gl2wrap.film_grain_softness = bound( 0.0f, softness, 1.0f );
 	gl2wrap.film_grain_frame = frame;
 	return true;
 }

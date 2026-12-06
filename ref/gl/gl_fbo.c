@@ -42,6 +42,7 @@ static qboolean s_filmGrainSourceFailed;
 static qboolean s_filmGrainFailed;
 static GLuint s_filmGrainProgram;
 static GLint s_filmGrainLocStrength = -1;
+static GLint s_filmGrainLocSoftness = -1;
 static GLint s_filmGrainLocFrame = -1;
 static GLint s_filmGrainLocScene = -1;
 #endif
@@ -1614,6 +1615,7 @@ static const char s_filmGrainFragmentShader[] =
 	"#version 120\n"
 	"uniform sampler2D uScene;\n"
 	"uniform float uFilmGrainStrength;\n"
+"uniform float uFilmGrainSoftness;\n"
 	"uniform float uFilmGrainFrame;\n"
 	"varying vec2 vTexCoord;\n"
 	"float FilmGrainHash(vec2 p, float frame)\n"
@@ -1689,6 +1691,14 @@ static const char s_filmGrainFragmentShader[] =
 	"    vec2 mediumPixel = FilmGrainRotate(pixel, 0.80, 0.60) * 0.25;\n"
 	"    vec2 coarsePixel = FilmGrainRotate(pixel, 0.9063078, -0.4226183) * 0.0625;\n"
 	"    float fine = FilmGrainGaussian(pixel, frame, vec2(0.0, 0.0));\n"
+"    float softness = clamp(uFilmGrainSoftness, 0.0, 1.0);\n"
+"    if (softness > 0.0001)\n"
+"    {\n"
+"        float softScale = mix(1.0, 6.0, softness);\n"
+"        vec2 softPixel = FilmGrainRotate(pixel, 0.8660254, 0.5) / softScale;\n"
+"        float softFine = (FilmGrainValueNoise(softPixel, frame, vec2(41.17, 93.31)) - 0.5) * 3.4641016;\n"
+"        fine = mix(fine, softFine, softness);\n"
+"    }\n"
 	"    float medium = (FilmGrainValueNoise(mediumPixel, frame, vec2(17.13, 71.77)) - 0.5) * 3.4641016;\n"
 	"    float coarse = (FilmGrainValueNoise(coarsePixel, frame, vec2(83.71, 29.37)) - 0.5) * 3.4641016;\n"
 	"    float noise = fine * 0.90 + medium * 0.30 + coarse * 0.15;\n"
@@ -1799,10 +1809,11 @@ static qboolean GL_EnsureFilmGrainProgram( void )
 
 	s_filmGrainProgram = program;
 	s_filmGrainLocStrength = pglGetUniformLocationARB( program, "uFilmGrainStrength" );
+	s_filmGrainLocSoftness = pglGetUniformLocationARB( program, "uFilmGrainSoftness" );
 	s_filmGrainLocFrame = pglGetUniformLocationARB( program, "uFilmGrainFrame" );
 	s_filmGrainLocScene = pglGetUniformLocationARB( program, "uScene" );
 
-	if( s_filmGrainLocStrength < 0 || s_filmGrainLocFrame < 0 || s_filmGrainLocScene < 0 )
+	if( s_filmGrainLocStrength < 0 || s_filmGrainLocSoftness < 0 || s_filmGrainLocFrame < 0 || s_filmGrainLocScene < 0 )
 	{
 		pglDeleteObjectARB( program );
 		s_filmGrainProgram = 0;
@@ -1836,6 +1847,7 @@ static void GL_FreeFilmGrainResources( void )
 
 	s_filmGrainProgram = 0;
 	s_filmGrainLocStrength = -1;
+	s_filmGrainLocSoftness = -1;
 	s_filmGrainLocFrame = -1;
 	s_filmGrainLocScene = -1;
 	s_filmGrainFailed = false;
@@ -1856,6 +1868,7 @@ void GL_ApplyFilmGrain( void )
 	const gl_rendertarget_t *screen = &tr.targets.screen;
 	const gl_rendertarget_t *source = &tr.targets.film_grain_source;
 	float strength = bound( 0.0f, r_film_grain_strength.value, 1.0f );
+	float softness = bound( 0.0f, r_film_grain_softness.value, 1.0f );
 	float frame = (float)((uint32_t)tr.realframecount & 4095u);
 	GLint oldCull;
 	matrix4x4 projection;
@@ -1886,7 +1899,7 @@ void GL_ApplyFilmGrain( void )
 
 #if !XASH_GL_STATIC
 	/* Keep shader selection and program-cache state inside the GL2 shim. */
-	if( !GL2_SetFilmGrainEffect( true, strength, frame ))
+	if( !GL2_SetFilmGrainEffect( true, strength, softness, frame ))
 	{
 		GL_CleanupAllTextureUnits();
 		GL_SelectTexture( XASH_TEXTURE0 );
@@ -1918,6 +1931,7 @@ void GL_ApplyFilmGrain( void )
 #if XASH_GL_STATIC
 	pglUseProgramObjectARB( s_filmGrainProgram );
 	pglUniform1fARB( s_filmGrainLocStrength, strength );
+	pglUniform1fARB( s_filmGrainLocSoftness, softness );
 	pglUniform1fARB( s_filmGrainLocFrame, frame );
 #endif
 
