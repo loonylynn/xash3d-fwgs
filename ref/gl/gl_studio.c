@@ -81,6 +81,7 @@ typedef struct
 	sortedmesh_t	meshes[MAXSTUDIOMESHES];	// sorted meshes
 	vec3_t		verts[MAXSTUDIOVERTS];
 	vec3_t		norms[MAXSTUDIOVERTS];
+	vec3_t		worldnorms[MAXSTUDIOVERTS];
 
 	// lighting state
 	float		ambientlight;
@@ -135,6 +136,11 @@ CVAR_DEFINE_AUTO( r_studio_lighting_debug, "0", FCVAR_CHEAT, "draw studio ambien
 CVAR_DEFINE_AUTO( r_studio_lighting_debug_entity, "-1", FCVAR_CHEAT, "entity index for per-draw studio lighting diagnostics (-1 for all)" );
 CVAR_DEFINE_AUTO( r_studio_lighting_debug_model, "", FCVAR_CHEAT, "case-insensitive model-name substring filter for studio lighting diagnostics" );
 CVAR_DEFINE_AUTO( r_studio_ambient_cube, "1", FCVAR_GLCONFIG, "use sampled six-direction ambient cube for studio model ambient lighting" );
+CVAR_DEFINE_AUTO( r_studio_rimlight, "0", FCVAR_GLCONFIG, "enable ambient Fresnel rim lighting on studio models" );
+CVAR_DEFINE_AUTO( r_studio_rimlight_strength, "0.12", FCVAR_GLCONFIG, "strength of studio ambient Fresnel rim lighting" );
+CVAR_DEFINE_AUTO( r_studio_specular, "0", FCVAR_GLCONFIG, "enable per-vertex studio specular highlights" );
+CVAR_DEFINE_AUTO( r_studio_specular_strength, "0.15", FCVAR_GLCONFIG, "strength of studio specular highlights" );
+CVAR_DEFINE_AUTO( r_studio_specular_power, "24", FCVAR_GLCONFIG, "gloss exponent for studio specular highlights" );
 static cvar_t			*cl_righthand = NULL;
 
 static r_studio_interface_t	*pStudioDraw;
@@ -4258,12 +4264,165 @@ static void R_LightLambert( vec4_t light[MAX_LOCALLIGHTS], const vec3_t normal, 
 	}
 }
 
+
+static void R_StudioApplyAmbientRim( vec3_t color, int vertexIndex, int normalIndex )
+{
+	if( !r_studio_rimlight.value ||
+		r_studio_rimlight_strength.value <= 0.0f ||
+		!r_studio_ambient_cube.value ||
+		!RI.currententity ||
+		RI.currententity->curstate.rendermode == kRenderTransAdd ||
+		FBitSet( g_nFaceFlags, STUDIO_NF_FULLBRIGHT | STUDIO_NF_FLATSHADE | STUDIO_NF_ADDITIVE ))
+		return;
+
+	if( vertexIndex < 0 || vertexIndex >= MAXSTUDIOVERTS ||
+		normalIndex < 0 || normalIndex >= MAXSTUDIOVERTS )
+		return;
+
+	vec3_t normal, viewDir, ambientLinear;
+	VectorCopy( g_studio.worldnorms[normalIndex], normal );
+
+	float normalLength = VectorLength( normal );
+	if( normalLength <= 0.0001f )
+		return;
+	VectorScale( normal, 1.0f / normalLength, normal );
+
+	VectorSubtract( RI.rvp.vieworigin, g_studio.verts[vertexIndex], viewDir );
+	float viewLength = VectorLength( viewDir );
+	if( viewLength <= 0.0001f )
+		return;
+	VectorScale( viewDir, 1.0f / viewLength, viewDir );
+
+	// A squared Fresnel-style term emphasizes grazing view angles.
+	float facing = fabsf( DotProduct( normal, viewDir ));
+	facing = Q_min( 1.0f, Q_max( 0.0f, facing ));
+
+	float rim = 1.0f - facing;
+	rim *= rim;
+
+	if( rim <= 0.0001f )
+		return;
+
+	if( !R_StudioAmbientCubeEvaluate( normal, ambientLinear ))
+		return;
+
+	const float strength = Q_min(
+		1.0f, Q_max( 0.0f, r_studio_rimlight_strength.value ));
+	const float rimAmount = rim * strength;
+
+	// The base studio color is gamma-space. Add the ambient rim in the
+	// same squared-gamma linear approximation used by the ambient cube.
+	for( int channel = 0; channel < 3; ++channel )
+	{
+		const float baseLinear = color[channel] * color[channel];
+		const float totalLinear = Q_min(
+			1.0f, Q_max( 0.0f, baseLinear + ambientLinear[channel] * rimAmount ));
+		color[channel] = sqrtf( totalLinear );
+	}
+}
+
+
+/*
+ * Optional CPU Blinn-Phong highlight using the studio's main directional
+ * light. The world-space normal and vertex position are prepared alongside
+ * the ambient-cube lighting data. This deliberately does not add BSP traces.
+ */
+static void R_StudioApplySpecular( byte *color, int vertexIndex, int normalIndex )
+{
+	if( !r_studio_specular.value ||
+		r_studio_specular_strength.value <= 0.0f ||
+		g_studio.shadelight <= 0.0f ||
+		!RI.currententity ||
+		RI.currententity->curstate.rendermode == kRenderTransAdd ||
+		FBitSet( g_nFaceFlags, STUDIO_NF_FULLBRIGHT | STUDIO_NF_FLATSHADE |
+			STUDIO_NF_ADDITIVE | STUDIO_NF_CHROME ))
+		return;
+
+	if( vertexIndex < 0 || vertexIndex >= MAXSTUDIOVERTS ||
+		normalIndex < 0 || normalIndex >= MAXSTUDIOVERTS )
+		return;
+
+	vec3_t normal, viewDir, lightDir, halfDir;
+	VectorCopy( g_studio.worldnorms[normalIndex], normal );
+
+	float length = VectorLength( normal );
+	if( length <= 0.0001f )
+		return;
+	VectorScale( normal, 1.0f / length, normal );
+
+	// Match the renderer's flipped-viewmodel lighting convention.
+	if( tr.fFlipViewModel )
+		VectorNegate( normal, normal );
+
+	VectorSubtract( RI.rvp.vieworigin, g_studio.verts[vertexIndex], viewDir );
+	length = VectorLength( viewDir );
+	if( length <= 0.0001f )
+		return;
+	VectorScale( viewDir, 1.0f / length, viewDir );
+
+	// GoldSrc's studio light vector points opposite the incoming light.
+	VectorNegate( g_studio.lightvec, lightDir );
+	length = VectorLength( lightDir );
+	if( length <= 0.0001f )
+		return;
+	VectorScale( lightDir, 1.0f / length, lightDir );
+
+	const float ndotl = DotProduct( normal, lightDir );
+	if( ndotl <= 0.0f )
+		return;
+
+	VectorAdd( lightDir, viewDir, halfDir );
+	length = VectorLength( halfDir );
+	if( length <= 0.0001f )
+		return;
+	VectorScale( halfDir, 1.0f / length, halfDir );
+
+	const float ndoth = Q_max( 0.0f, DotProduct( normal, halfDir ));
+	const float power = Q_min( 128.0f,
+		Q_max( 1.0f, r_studio_specular_power.value ));
+	const float strength = Q_min( 1.0f,
+		Q_max( 0.0f, r_studio_specular_strength.value ));
+	const float lightScale = Q_min( 1.0f,
+		Q_max( 0.0f, g_studio.shadelight / 255.0f ));
+
+	const float highlight = strength * powf( ndoth, power ) *
+		ndotl * lightScale;
+
+	if( highlight <= 0.0001f )
+		return;
+
+	// Add the highlight in the same squared-gamma approximation used by
+	// the ambient-cube path.
+	for( int channel = 0; channel < 3; ++channel )
+	{
+		const float base = color[channel] / 255.0f;
+		const float lightColor = Q_min( 1.0f,
+			Q_max( 0.0f, g_studio.lightcolor[channel] ));
+		const float specular = highlight * lightColor;
+		const float total = Q_min( 1.0f,
+			base * base + specular * specular );
+
+		color[channel] = (byte)( sqrtf( total ) * 255.0f + 0.5f );
+	}
+}
+
 static void R_StudioSetColorArray( short *ptricmds, vec3_t *pstudionorms, byte *color )
 {
-	float	*lv = (float *)g_studio.lightvalues[ptricmds[1]];
+	const int vertexIndex = ptricmds[0];
+	const int normalIndex = ptricmds[1];
+	vec3_t lightColor;
+
+	VectorCopy( g_studio.lightvalues[normalIndex], lightColor );
+	R_StudioApplyAmbientRim( lightColor, vertexIndex, normalIndex );
 
 	color[3] = tr.blend * 255;
-	R_LightLambert( g_studio.lightpos[ptricmds[0]], pstudionorms[ptricmds[1]], lv, color );
+	R_LightLambert(
+		g_studio.lightpos[vertexIndex],
+		pstudionorms[normalIndex],
+		lightColor,
+		color );
+
+	R_StudioApplySpecular( color, vertexIndex, normalIndex );
 }
 
 static void R_StudioSetColorBegin( short *ptricmds, vec3_t *pstudionorms )
@@ -4880,6 +5039,7 @@ static void R_StudioDrawPoints( void )
 				if( FBitSet( m_pStudioHeader->flags, STUDIO_HAS_BONEWEIGHTS ))
 				{
 					VectorCopy( g_studio.norms[k], worldNormal );
+					VectorCopy( worldNormal, g_studio.worldnorms[k] );
 					R_StudioLightingColor(
 						g_studio.lightvalues[k],
 						-1,
@@ -4892,6 +5052,7 @@ static void R_StudioDrawPoints( void )
 					Matrix3x4_VectorRotate(
 						g_studio.lighttransform[*pnormbone],
 						*pstudionorms, worldNormal );
+					VectorCopy( worldNormal, g_studio.worldnorms[k] );
 					R_StudioLightingColor(
 						g_studio.lightvalues[k],
 						*pnormbone,
