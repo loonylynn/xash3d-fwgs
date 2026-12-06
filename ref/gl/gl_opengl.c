@@ -47,7 +47,7 @@ CVAR_DEFINE_AUTO( r_classic_dof, "1", FCVAR_GLCONFIG, "enable depth-tested scree
 CVAR_DEFINE_AUTO( r_classic_dof_level, "1", FCVAR_GLCONFIG, "blur intensity level (0 to 10)" );
 CVAR_DEFINE_AUTO( r_classic_dof_depth, "64900", FCVAR_GLCONFIG, "depth threshold in 16-bit depth units (0 to 65536)" );
 CVAR_DEFINE_AUTO( r_film_grain, "0", FCVAR_GLCONFIG, "enable animated monochrome film grain" );
-CVAR_DEFINE_AUTO( r_film_grain_strength, "0.18", FCVAR_GLCONFIG, "film grain intensity (0 to 1)" );
+CVAR_DEFINE_AUTO( r_film_grain_strength, "0.60", FCVAR_GLCONFIG, "film grain intensity (0 to 1)" );
 
 
 gl_globals_t	tr;
