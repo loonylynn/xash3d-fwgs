@@ -180,7 +180,7 @@
 "\n"
 "    /* Positive optical-density variation reduces transmission. */\n"
 "    float densityVariation = noise * (0.060 * uFilmGrainStrength);\n"
-"    float transmission = exp2(-densityVariation * 3.32192809489);\n"
+"    float transmission = pow(10.0, -densityVariation);\n"
 "    vec3 linearColor = FilmGrainDecodeSRGB(sceneColor.rgb);\n"
 "    linearColor = clamp(linearColor * transmission, 0.0, 1.0);\n"
 "    vec3 outputColor = FilmGrainEncodeSRGB(linearColor);\n"
