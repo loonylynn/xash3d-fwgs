@@ -61,7 +61,7 @@ exponential interpolation.
 | `r_studio_ambient_static_interval` | `2.0` | Minimum refresh interval for completed stationary caches |
 | `r_studio_ambient_cube` | `1` | Consume sampled ambient cubes in studio-model shading |
 | `r_studio_lighting_debug` | `0` | Draw six sample rays and print scheduler/draw-lighting diagnostics |
-| `r_studio_lighting_debug_entity` | `65` | Entity index for detailed draw diagnostics; `-1` for all |
+| `r_studio_lighting_debug_entity` | `-1` | Entity index for detailed draw diagnostics; `-1` for all |
 
 To inspect sampling and draw-time lighting, set `r_studio_lighting_debug 1`.
 The console reports scheduler counters, scalar lighting values, carrier and
@@ -82,11 +82,33 @@ apply local dynamic lights afterward. `STUDIO_NF_FULLBRIGHT` and
 `STUDIO_NF_FLATSHADE` retain their legacy behavior; invalid caches and
 `r_studio_ambient_cube 0` also fall back to the old shading path.
 
-## Planned phases
+### Phase 3 — articulated ragdoll sample origin
 
-- **Phase 3:** use final interpolated Jolt ragdoll bone transforms for the
-  pelvis/center sample and optionally support per-body samples.
-- **Phase 4:** add optional CPU light-warp ramp and rim-light controls.
+The renderer now replaces the static bounds-center lighting anchor for Jolt
+ragdolls with the final world-space bone position of the pelvis. Bone names are
+matched case-insensitively; models without a pelvis use a hips, spine, torso, or
+chest bone when available. If none of those names exist, the existing bounds
+center remains the safe fallback.
+
+The pose anchor is captured in `R_StudioSaveBones`, after the renderer has
+built the interpolated bone transforms. It is retained in the entity's ambient
+cache and reused on the next frame's collection pass, so the earlier bounds
+center does not overwrite it. The same anchor is used as the inward target when
+a directional sample ray begins inside solid geometry.
+
+Pose changes already detected by the bone-transform hash now update the
+scheduler's candidate distance and priority. Large anchor jumps mark the cache
+as teleported, causing the next scheduled sample to snap instead of blending
+from a distant location. The existing per-frame trace budget and legacy
+non-ragdoll path are unchanged.
+
+Per-body-part cubes are not implemented; this phase intentionally uses one
+stable pelvis-centered cube for the whole articulated model.
+
+### Later phases
+
+- **Phase 4:** consider optional CPU light-warp ramp and rim-light controls,
+  after the base lighting is validated.
 - **Phase 5 (optional):** consider a shader implementation only after CPU output
   is stable and only if it can be kept in parity with the CPU path.
 
@@ -96,9 +118,10 @@ baseline.
 
 ## Verification status
 
-The sampling/cache and CPU ambient-cube shading changes have been committed to
-the engine fork. The source path has been inspected, but the engine has not yet
-been built or runtime-tested in this work session. Verify both the initial point
-fallback and subsequent six-axis refinement in-game before treating the shading
-migration as complete. The next implementation phase is the ragdoll-specific
-sample-position update using the final interpolated bone transforms.
+The sampling/cache, CPU ambient-cube shading, and articulated ragdoll anchor
+changes are present in the feature branch. They have not yet been built or
+runtime-tested in this work session. Verify that the debug rays originate near
+the ragdoll pelvis, follow the body as it settles or moves, and refresh lighting
+without exceeding the configured trace budget. Also verify a model without a
+recognizable pelvis falls back cleanly to its bounds center and that ordinary
+NPCs and the viewmodel retain their previous behavior.
