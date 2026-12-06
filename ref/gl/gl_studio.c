@@ -181,6 +181,7 @@ typedef struct cached_ambient_cube_s
 	vec3_t sampleOrigin;
 	vec3_t lastSampleOrigin;
 	vec3_t poseOrigin;
+	vec3_t poseOriginLocal;
 	vec3_t entityOrigin;
 	vec3_t lastSeenOrigin;
 	vec3_t lastSeenAngles;
@@ -809,9 +810,18 @@ static void R_StudioAmbientCollect( cl_entity_t *entity )
 		cache->seenMotion = false;
 	}
 
-	/* Keep the last articulated sample anchor between collection and pose setup. */
+	/*
+	 * Keep the articulated anchor in entity-local space. Client-owned ragdolls
+	 * update their entity transform every frame, but their bone matrices are
+	 * not saved through this renderer's R_StudioSaveBones path. Reconstruct
+	 * the world-space pelvis anchor from the current entity transform instead
+	 * of reusing the last world-space position captured before physics moved it.
+	 */
 	if(( entity->curstate.iuser4 == 1 || R_StudioHasClientRagdollPose( entity )) && cache->poseOriginValid )
-		VectorCopy( cache->poseOrigin, sampleOrigin );
+	{
+		Matrix3x4_VectorTransform( g_studio.rotationmatrix, cache->poseOriginLocal, sampleOrigin );
+		VectorCopy( sampleOrigin, cache->poseOrigin );
+	}
 
 	float speed = 0.0f;
 	if( cache->seenMotion )
@@ -866,10 +876,8 @@ static void R_StudioAmbientCollect( cl_entity_t *entity )
 			cache->flags |= STUDIO_AMBIENT_TELEPORT;
 	}
 	VectorCopy( sampleOrigin, cache->sampleOrigin );
-	if(( entity->curstate.iuser4 == 1 || R_StudioHasClientRagdollPose( entity )) && cache->poseOriginValid )
-		VectorCopy( cache->poseOrigin, cache->entityOrigin );
-	else
-		VectorCopy( entityOrigin, cache->entityOrigin );
+	/* The inward ray correction target must follow the current entity root. */
+	VectorCopy( entityOrigin, cache->entityOrigin );
 
 	vec3_t toViewer;
 	VectorSubtract( sampleOrigin, RI.rvp.vieworigin, toViewer );
@@ -2125,8 +2133,9 @@ static void R_StudioAmbientObservePose( const cl_entity_t *entity, int numBones 
 					cache->flags |= STUDIO_AMBIENT_TELEPORT;
 
 				VectorCopy( poseOrigin, cache->poseOrigin );
+				/* Preserve the pelvis offset relative to the entity transform. */
+				Matrix3x4_VectorITransform( g_studio.rotationmatrix, poseOrigin, cache->poseOriginLocal );
 				VectorCopy( poseOrigin, cache->sampleOrigin );
-				VectorCopy( poseOrigin, cache->entityOrigin );
 				cache->poseOriginValid = true;
 			}
 		}
