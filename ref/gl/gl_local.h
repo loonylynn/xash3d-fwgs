@@ -376,6 +376,10 @@ void R_ClearDecals( void );
 #if !XASH_GLES || !XASH_GL_STATIC
 void GL_CheckRenderTargets( void );
 void GL_FreeRenderTargets( void );
+qboolean GL_BeginShadowMap( int size );
+void GL_EndShadowMap( void );
+GLuint GL_GetShadowMapTexture( void );
+void GL_FreeShadowMap( void );
 void GL_GetSceneTargetSize( int *width, int *height );
 void GL_BindSceneTarget( void );
 void GL_BindScreenTarget( void );
@@ -391,6 +395,10 @@ void GL_PresentScreenTarget( void );
 #else
 static inline void GL_CheckRenderTargets( void ) { }
 static inline void GL_FreeRenderTargets( void ) { }
+static inline qboolean GL_BeginShadowMap( int size ) { (void)size; return false; }
+static inline void GL_EndShadowMap( void ) { }
+static inline GLuint GL_GetShadowMapTexture( void ) { return 0; }
+static inline void GL_FreeShadowMap( void ) { }
 static inline void GL_BindSceneTarget( void ) { }
 static inline void GL_BindScreenTarget( void ) { }
 static inline qboolean GL_CaptureTemporalDepth( void ) { return false; }
@@ -469,6 +477,7 @@ int CL_FxBlend( cl_entity_t *e );
 //
 void R_MarkLeaves( void );
 void R_DrawWorld( void );
+void R_RenderWorldShadowMap( void );
 void R_DrawWaterSurfaces( void );
 void R_DrawBrushModel( cl_entity_t *e );
 void GL_SubdivideSurface( model_t *mod, msurface_t *fa );
@@ -872,6 +881,14 @@ extern convar_t r_studio_specular_strength;
 extern convar_t r_studio_specular_power;
 extern convar_t r_studio_specular_dlights;
 extern convar_t r_shadows;
+extern convar_t r_shadowmap;
+extern convar_t r_shadowmap_size;
+extern convar_t r_shadowmap_distance;
+extern convar_t r_shadowmap_strength;
+extern convar_t r_shadowmap_bias;
+extern convar_t r_shadowmap_sun_x;
+extern convar_t r_shadowmap_sun_y;
+extern convar_t r_shadowmap_sun_z;
 extern convar_t r_ripple;
 extern convar_t r_ripple_updatetime;
 extern convar_t r_ripple_spawntime;
