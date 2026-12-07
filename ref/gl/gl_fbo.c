@@ -246,7 +246,6 @@ static qboolean GL_CreateRenderTarget( gl_rendertarget_t *rt, const char *name, 
 
 
 
-static qboolean GL_EnsureTemporalDepth
 static qboolean GL_EnsureShadowMap( int size )
 {
 	if( size < 128 || size > 4096 )
