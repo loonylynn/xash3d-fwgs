@@ -26,6 +26,15 @@ CVAR_DEFINE_AUTO( gl_overbright, "1", FCVAR_GLCONFIG, "overbrights" );
 CVAR_DEFINE_AUTO( gl_fog, "1", FCVAR_GLCONFIG, "allow for rendering fog using built-in OpenGL fog implementation" );
 CVAR_DEFINE_AUTO( gl_litwater_force, "0", FCVAR_GLCONFIG, "force enable lightmapped water, even if support not declared in the map" );
 CVAR_DEFINE_AUTO( r_lighting_ambient, "0.3", FCVAR_GLCONFIG, "map ambient lighting scale" );
+CVAR_DEFINE_AUTO( r_shadowmap, "0", FCVAR_GLCONFIG, "enable experimental directional BSP shadow mapping" );
+CVAR_DEFINE_AUTO( r_shadowmap_size, "1024", FCVAR_GLCONFIG, "directional shadow-map resolution (128 to 4096)" );
+CVAR_DEFINE_AUTO( r_shadowmap_distance, "1536", FCVAR_GLCONFIG, "directional shadow-map radius around the view (world units)" );
+CVAR_DEFINE_AUTO( r_shadowmap_strength, "0.55", FCVAR_GLCONFIG, "shadow darkness (0 to 1)" );
+CVAR_DEFINE_AUTO( r_shadowmap_bias, "0.0012", FCVAR_GLCONFIG, "shadow depth comparison bias" );
+CVAR_DEFINE_AUTO( r_shadowmap_sun_x, "0.35", FCVAR_GLCONFIG, "sun ray direction X component" );
+CVAR_DEFINE_AUTO( r_shadowmap_sun_y, "0.25", FCVAR_GLCONFIG, "sun ray direction Y component" );
+CVAR_DEFINE_AUTO( r_shadowmap_sun_z, "-1.0", FCVAR_GLCONFIG, "sun ray direction Z component" );
+
 CVAR_DEFINE_AUTO( r_detailtextures, "1", FCVAR_GLCONFIG, "enable detail textures support" );
 CVAR_DEFINE_AUTO( r_novis, "0", 0, "ignore vis information (perfomance test)" );
 CVAR_DEFINE_AUTO( r_nocull, "0", 0, "ignore frustrum culling (perfomance test)" );
@@ -1431,6 +1440,7 @@ R_Shutdown
 */
 void R_Shutdown( void )
 {
+	GL_FreeShadowMap();
 	if( !glw_state.initialized )
 		return;
 
