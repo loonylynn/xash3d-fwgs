@@ -1200,20 +1200,27 @@ qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float m
 		gl2wrap.shadow_map_texel_size[0] = gl2wrap.shadow_map_texel_size[1] =
 			1.0f / (float)Q_max( size, 1 );
 
+		const int previousTMU = glState.activeTMU;
 		GL_SelectTexture( XASH_TEXTURE0 + 2 );
 		pglBindTexture( GL_TEXTURE_2D, texture );
 		glState.currentTextures[glState.activeTMU] = 0;
 		glState.currentTextureTargets[glState.activeTMU] = GL_TEXTURE_2D;
-		GL_SelectTexture( XASH_TEXTURE0 );
+		GL_SelectTexture( XASH_TEXTURE0 + previousTMU );
 	}
 	else
 	{
 		gl2wrap.shadow_map = false;
-		GL_SelectTexture( XASH_TEXTURE0 + 2 );
-		pglBindTexture( GL_TEXTURE_2D, 0 );
-		glState.currentTextures[glState.activeTMU] = 0;
-		glState.currentTextureTargets[glState.activeTMU] = GL_TEXTURE_2D;
-		GL_SelectTexture( XASH_TEXTURE0 );
+		// Some legacy devices expose the shim but fewer than three texture units.
+		// In that case the feature was never enabled, so do not select unit 2.
+		if( glConfig.max_teximage_units >= 3 )
+		{
+			const int previousTMU = glState.activeTMU;
+			GL_SelectTexture( XASH_TEXTURE0 + 2 );
+			pglBindTexture( GL_TEXTURE_2D, 0 );
+			glState.currentTextures[glState.activeTMU] = 0;
+			glState.currentTextureTargets[glState.activeTMU] = GL_TEXTURE_2D;
+			GL_SelectTexture( XASH_TEXTURE0 + previousTMU );
+		}
 	}
 
 	return true;
