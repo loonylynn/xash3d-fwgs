@@ -506,16 +506,16 @@ colorVec R_LightPoint( const vec3_t p0 )
 =================
 R_LightPointEx
 
-Same downward sample as R_LightPoint, with light-style metadata for the
-studio ambient-cube cache. Existing callers keep using R_LightPoint.
+Same downward sample as R_LightPoint, reporting whether the ray reached
+a surface with usable lightmap samples. Existing callers keep using
+R_LightPoint.
 =================
 */
-colorVec R_LightPointEx( const vec3_t p0, qboolean *animated )
+colorVec R_LightPointEx( const vec3_t p0, qboolean *valid, qboolean *animated )
 {
 	vec3_t end = { p0[0], p0[1], p0[2] - 2048.0f };
-	qboolean valid = false;
 
-	return R_LightVecInternal( p0, end, NULL, NULL, &valid, animated );
+	return R_LightVecInternal( p0, end, NULL, NULL, valid, animated );
 }
 
 /*
