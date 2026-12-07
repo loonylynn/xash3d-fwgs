@@ -136,11 +136,14 @@ CVAR_DEFINE_AUTO( r_studio_lighting_debug, "0", FCVAR_CHEAT, "draw studio ambien
 CVAR_DEFINE_AUTO( r_studio_lighting_debug_entity, "-1", FCVAR_CHEAT, "entity index for per-draw studio lighting diagnostics (-1 for all)" );
 CVAR_DEFINE_AUTO( r_studio_lighting_debug_model, "", FCVAR_CHEAT, "case-insensitive model-name substring filter for studio lighting diagnostics" );
 CVAR_DEFINE_AUTO( r_studio_ambient_cube, "1", FCVAR_GLCONFIG, "use sampled six-direction ambient cube for studio model ambient lighting" );
+CVAR_DEFINE_AUTO( r_studio_ambient_grid, "0", FCVAR_GLCONFIG, "use sparse trilinear runtime grid interpolation for studio ambient lighting" );
+CVAR_DEFINE_AUTO( r_studio_ambient_grid_spacing, "128", FCVAR_GLCONFIG, "world-unit spacing for sparse studio ambient grid probes" );
 CVAR_DEFINE_AUTO( r_studio_rimlight, "0", FCVAR_GLCONFIG, "enable ambient Fresnel rim lighting on studio models" );
 CVAR_DEFINE_AUTO( r_studio_rimlight_strength, "0.12", FCVAR_GLCONFIG, "strength of studio ambient Fresnel rim lighting" );
 CVAR_DEFINE_AUTO( r_studio_specular, "0", FCVAR_GLCONFIG, "enable per-vertex studio specular highlights" );
 CVAR_DEFINE_AUTO( r_studio_specular_strength, "0.15", FCVAR_GLCONFIG, "strength of studio specular highlights" );
 CVAR_DEFINE_AUTO( r_studio_specular_power, "24", FCVAR_GLCONFIG, "gloss exponent for studio specular highlights" );
+CVAR_DEFINE_AUTO( r_studio_specular_dlights, "1", FCVAR_GLCONFIG, "include local dynamic lights in studio specular highlights" );
 static cvar_t			*cl_righthand = NULL;
 
 static r_studio_interface_t	*pStudioDraw;
@@ -175,6 +178,8 @@ static int g_nFaceFlags, g_nForceFaceFlags;
 #define STUDIO_AMBIENT_VISIBLE_COUNT    (MAX_VISIBLE_PACKET * 2 + 1)
 #define STUDIO_AMBIENT_TOPK_MAX         64
 #define STUDIO_AMBIENT_SPATIAL_CACHE_COUNT 512
+#define STUDIO_AMBIENT_GRID_COUNT         512
+#define STUDIO_AMBIENT_GRID_HASH_SIZE     1024
 #define STUDIO_AMBIENT_SPATIAL_NEAREST   4
 #define STUDIO_AMBIENT_SPATIAL_MERGE_DIST 24.0f
 #define STUDIO_AMBIENT_SPATIAL_ANIMATED_TTL 0.25f
@@ -223,6 +228,11 @@ typedef struct cached_ambient_cube_s
 	qboolean poseOriginValid;
 	qboolean fallbackValid;
 	qboolean fallbackAnimated;
+	vec3_t gridCube[STUDIO_AMBIENT_AXES];
+	float gridSpacing;
+	uint gridFrame;
+	qboolean gridFrameValid;
+	qboolean gridValid;
 } cached_ambient_cube_t;
 
 typedef struct studio_ambient_spatial_sample_s
@@ -237,6 +247,23 @@ typedef struct studio_ambient_spatial_sample_s
 	qboolean animated;
 	qboolean used;
 } studio_ambient_spatial_sample_t;
+
+typedef struct studio_ambient_grid_probe_s
+{
+	int coord[3];
+	vec3_t origin;
+	vec3_t cube[STUDIO_AMBIENT_AXES];
+	mleaf_t *leaf[STUDIO_AMBIENT_AXES];
+	double sampleTime[STUDIO_AMBIENT_AXES];
+	double lastUsedTime;
+	model_t *worldModel;
+	uint requestFrame;
+	uint validMask;
+	uint attemptedMask;
+	uint animatedMask;
+	int nextAxis;
+	qboolean used;
+} studio_ambient_grid_probe_t;
 
 typedef struct studio_ambient_candidate_s
 {
@@ -267,6 +294,13 @@ static const vec3_t g_studioAmbientDirections[STUDIO_AMBIENT_AXES] =
 
 static cached_ambient_cube_t g_studioAmbientCache[STUDIO_AMBIENT_CACHE_COUNT];
 static studio_ambient_spatial_sample_t g_studioAmbientSpatialCache[STUDIO_AMBIENT_SPATIAL_CACHE_COUNT];
+static studio_ambient_grid_probe_t g_studioAmbientGridCache[STUDIO_AMBIENT_GRID_COUNT];
+static int g_studioAmbientGridHash[STUDIO_AMBIENT_GRID_HASH_SIZE];
+static float g_studioAmbientGridSpacingCurrent;
+static int g_studioAmbientGridEntries;
+static int g_studioAmbientGridHits;
+static int g_studioAmbientGridMisses;
+static int g_studioAmbientGridTraces;
 static studio_ambient_candidate_t g_studioAmbientVisible[STUDIO_AMBIENT_VISIBLE_COUNT];
 static int g_studioAmbientVisibleCount;
 static int g_studioAmbientTested;
@@ -823,6 +857,8 @@ static void R_StudioEntityDynamicLight( cl_entity_t *entity, alight_t *lighting,
 		R_EntityDynamicLight( entity, lighting, drawWorld, time, lightspot, lightvec );
 }
 
+static void R_StudioAmbientGridQueueAround( const vec3_t origin );
+
 static void R_StudioAmbientCollect( cl_entity_t *entity )
 {
 	if( !g_studioAmbientCollecting || !entity || g_studioAmbientVisibleCount >= STUDIO_AMBIENT_VISIBLE_COUNT )
@@ -1001,6 +1037,208 @@ static void R_StudioAmbientCollect( cl_entity_t *entity )
 	candidate->score = age * ( 0.25f + screenFactor * 4.0f ) * ( 1.0f + velocityFactor );
 	if( farLod )
 		candidate->score *= 0.15f;
+	else if( r_studio_ambient_grid.value )
+		R_StudioAmbientGridQueueAround( cache->sampleOrigin );
+}
+
+/*
+ * Sparse exact-position runtime probe grid.
+ *
+ * The eight-corner interpolation and invalid-probe weight renormalization are
+ * adapted from Id Software's Quake III Arena R_SetupEntityLightingGrid() in
+ * code/renderergl1/tr_light.c (Copyright (C) 1999-2005 Id Software, Inc.;
+ * GNU GPL version 2 or, at your option, any later version).
+ *
+ * GoldSrc BSP v30 has no Quake III baked light-grid lump. Xash queues the exact
+ * lattice nodes needed by visible studio entities and samples each node with
+ * direct BSP light queries under the existing per-frame ambient trace budget.
+ */
+static uint R_StudioAmbientGridHashKey( int x, int y, int z )
+{
+	uint hash = (uint)x * 73856093u;
+	hash ^= (uint)y * 19349663u;
+	hash ^= (uint)z * 83492791u;
+	return hash & ( STUDIO_AMBIENT_GRID_HASH_SIZE - 1 );
+}
+
+static void R_StudioAmbientGridResetCache( void )
+{
+	memset( g_studioAmbientGridCache, 0, sizeof( g_studioAmbientGridCache ));
+	memset( g_studioAmbientGridHash, 0, sizeof( g_studioAmbientGridHash ));
+	g_studioAmbientGridSpacingCurrent = 0.0f;
+	g_studioAmbientGridEntries = 0;
+}
+
+static void R_StudioAmbientGridEnsureSpacing( float spacing )
+{
+	if( g_studioAmbientGridSpacingCurrent <= 0.0f ||
+		fabsf( g_studioAmbientGridSpacingCurrent - spacing ) > 0.01f )
+	{
+		R_StudioAmbientGridResetCache();
+		g_studioAmbientGridSpacingCurrent = spacing;
+	}
+}
+
+static void R_StudioAmbientGridRebuildHash( void )
+{
+	memset( g_studioAmbientGridHash, 0, sizeof( g_studioAmbientGridHash ));
+
+	for( int i = 0; i < STUDIO_AMBIENT_GRID_COUNT; ++i )
+	{
+		studio_ambient_grid_probe_t *entry = &g_studioAmbientGridCache[i];
+		if( !entry->used )
+			continue;
+
+		uint slot = R_StudioAmbientGridHashKey( entry->coord[0], entry->coord[1], entry->coord[2] );
+		for( int probe = 0; probe < STUDIO_AMBIENT_GRID_HASH_SIZE; ++probe )
+		{
+			if( !g_studioAmbientGridHash[slot] )
+			{
+				g_studioAmbientGridHash[slot] = i + 1;
+				break;
+			}
+			slot = ( slot + 1 ) & ( STUDIO_AMBIENT_GRID_HASH_SIZE - 1 );
+		}
+	}
+}
+
+static void R_StudioAmbientGridInsertHash( int index )
+{
+	studio_ambient_grid_probe_t *entry = &g_studioAmbientGridCache[index];
+	uint slot = R_StudioAmbientGridHashKey( entry->coord[0], entry->coord[1], entry->coord[2] );
+
+	for( int probe = 0; probe < STUDIO_AMBIENT_GRID_HASH_SIZE; ++probe )
+	{
+		if( !g_studioAmbientGridHash[slot] )
+		{
+			g_studioAmbientGridHash[slot] = index + 1;
+			return;
+		}
+		slot = ( slot + 1 ) & ( STUDIO_AMBIENT_GRID_HASH_SIZE - 1 );
+	}
+}
+
+static studio_ambient_grid_probe_t *R_StudioAmbientGridFind( model_t *worldModel, const int coord[3] )
+{
+	if( !worldModel )
+		return NULL;
+
+	uint slot = R_StudioAmbientGridHashKey( coord[0], coord[1], coord[2] );
+	for( int probe = 0; probe < STUDIO_AMBIENT_GRID_HASH_SIZE; ++probe )
+	{
+		const int stored = g_studioAmbientGridHash[slot];
+		if( !stored )
+			return NULL;
+
+		studio_ambient_grid_probe_t *entry = &g_studioAmbientGridCache[stored - 1];
+		if( entry->used && entry->worldModel == worldModel &&
+			entry->coord[0] == coord[0] && entry->coord[1] == coord[1] && entry->coord[2] == coord[2] )
+		{
+			entry->lastUsedTime = g_studioAmbientNow;
+			return entry;
+		}
+
+		slot = ( slot + 1 ) & ( STUDIO_AMBIENT_GRID_HASH_SIZE - 1 );
+	}
+	return NULL;
+}
+
+static studio_ambient_grid_probe_t *R_StudioAmbientGridFindOrAlloc( model_t *worldModel, const int coord[3], float spacing )
+{
+	studio_ambient_grid_probe_t *entry = R_StudioAmbientGridFind( worldModel, coord );
+	if( entry )
+		return entry;
+
+	int selected = -1;
+	int freeSlot = -1;
+	int oldestSlot = -1;
+	double oldestTime = 1.0e30;
+
+	for( int i = 0; i < STUDIO_AMBIENT_GRID_COUNT; ++i )
+	{
+		studio_ambient_grid_probe_t *candidate = &g_studioAmbientGridCache[i];
+		if( !candidate->used )
+		{
+			if( freeSlot < 0 )
+				freeSlot = i;
+			continue;
+		}
+		if( candidate->lastUsedTime < oldestTime )
+		{
+			oldestTime = candidate->lastUsedTime;
+			oldestSlot = i;
+		}
+	}
+
+	selected = freeSlot >= 0 ? freeSlot : oldestSlot;
+	if( selected < 0 )
+		return NULL;
+
+	entry = &g_studioAmbientGridCache[selected];
+	const qboolean replacing = entry->used;
+	if( !replacing )
+		g_studioAmbientGridEntries++;
+	memset( entry, 0, sizeof( *entry ));
+	for( int axis = 0; axis < 3; ++axis )
+	{
+		entry->coord[axis] = coord[axis];
+		entry->origin[axis] = coord[axis] * spacing;
+	}
+	entry->worldModel = worldModel;
+	entry->lastUsedTime = g_studioAmbientNow;
+	entry->used = true;
+	if( replacing )
+		R_StudioAmbientGridRebuildHash();
+	else
+		R_StudioAmbientGridInsertHash( selected );
+	return entry;
+}
+
+static void R_StudioAmbientGridQueueAround( const vec3_t origin )
+{
+	if( !r_studio_ambient_grid.value || !origin || !tr.worldmodel || !tr.worldmodel->nodes )
+		return;
+
+	const float spacing = Q_min( 4096.0f, Q_max( 32.0f, r_studio_ambient_grid_spacing.value ));
+	R_StudioAmbientGridEnsureSpacing( spacing );
+
+	int base[3];
+	float fraction[3];
+	for( int axis = 0; axis < 3; ++axis )
+	{
+		const float gridPosition = origin[axis] / spacing;
+		base[axis] = (int)floorf( gridPosition );
+		fraction[axis] = gridPosition - base[axis];
+	}
+
+	for( int corner = 0; corner < 8; ++corner )
+	{
+		int coord[3];
+		float factor = 1.0f;
+		for( int axis = 0; axis < 3; ++axis )
+		{
+			if( corner & ( 1 << axis ))
+			{
+				coord[axis] = base[axis] + 1;
+				factor *= fraction[axis];
+			}
+			else
+			{
+				coord[axis] = base[axis];
+				factor *= 1.0f - fraction[axis];
+			}
+		}
+		if( factor <= 0.000001f )
+			continue;
+
+		studio_ambient_grid_probe_t *probe =
+			R_StudioAmbientGridFindOrAlloc( tr.worldmodel, coord, spacing );
+		if( probe )
+		{
+			probe->requestFrame = (uint)tr.framecount;
+			probe->lastUsedTime = g_studioAmbientNow;
+		}
+	}
 }
 
 static void R_StudioAmbientSpatialStore( const cached_ambient_cube_t *cache, int axis, mleaf_t *leaf, const vec3_t color, qboolean animated )
@@ -1222,6 +1460,113 @@ static qboolean R_StudioAmbientPrepareRay( const cached_ambient_cube_t *cache, i
 	}
 
 	return true;
+}
+
+static qboolean R_StudioAmbientGridAxisNeedsSample(
+	const studio_ambient_grid_probe_t *probe, int axis, double staticAgeLimit )
+{
+	const uint axisBit = BIT( axis );
+	if( !( probe->attemptedMask & axisBit ))
+		return true;
+
+	const double age = g_studioAmbientNow - probe->sampleTime[axis];
+	const double ageLimit = ( probe->validMask & axisBit ) && ( probe->animatedMask & axisBit ) ?
+		STUDIO_AMBIENT_SPATIAL_ANIMATED_TTL : staticAgeLimit;
+	return age < 0.0 || age > ageLimit;
+}
+
+static int R_StudioAmbientGridUpdate( int workBudget )
+{
+	if( !r_studio_ambient_grid.value || workBudget <= 0 ||
+		!tr.worldmodel || !tr.worldmodel->nodes )
+		return 0;
+
+	const float spacing = Q_min( 4096.0f, Q_max( 32.0f, r_studio_ambient_grid_spacing.value ));
+	const double staticAgeLimit = Q_max( 2.0, r_studio_ambient_static_interval.value * 3.0 );
+	const float rayOffset = Q_max( spacing * 0.02f, 0.1f );
+	const float boundsRadius = spacing * 0.25f;
+	const float rayLength = Q_max( spacing * 1.5f, rayOffset * 2.0f );
+	int workUsed = 0;
+	int tracesUsed = 0;
+
+	while( workUsed < workBudget )
+	{
+		int selected = -1;
+		int selectedAxis = -1;
+		double newestRequest = -1.0e30;
+
+		for( int i = 0; i < STUDIO_AMBIENT_GRID_COUNT; ++i )
+		{
+			studio_ambient_grid_probe_t *candidate = &g_studioAmbientGridCache[i];
+			if( !candidate->used || candidate->worldModel != tr.worldmodel ||
+				candidate->requestFrame != (uint)tr.framecount )
+				continue;
+
+			int axis = -1;
+			for( int offset = 0; offset < STUDIO_AMBIENT_AXES; ++offset )
+			{
+				const int testAxis = ( candidate->nextAxis + offset ) % STUDIO_AMBIENT_AXES;
+				if( R_StudioAmbientGridAxisNeedsSample( candidate, testAxis, staticAgeLimit ))
+				{
+					axis = testAxis;
+					break;
+				}
+			}
+			if( axis < 0 )
+				continue;
+
+			if( selected < 0 || candidate->lastUsedTime > newestRequest )
+			{
+				selected = i;
+				selectedAxis = axis;
+				newestRequest = candidate->lastUsedTime;
+			}
+		}
+
+		if( selected < 0 )
+			break;
+
+		studio_ambient_grid_probe_t *probe = &g_studioAmbientGridCache[selected];
+		const int axis = selectedAxis;
+		const uint axisBit = BIT( axis );
+		probe->nextAxis = ( axis + 1 ) % STUDIO_AMBIENT_AXES;
+		probe->attemptedMask |= axisBit;
+		probe->validMask &= ~axisBit;
+		probe->animatedMask &= ~axisBit;
+		probe->leaf[axis] = NULL;
+		probe->sampleTime[axis] = g_studioAmbientNow;
+		probe->lastUsedTime = g_studioAmbientNow;
+		workUsed++;
+
+		cached_ambient_cube_t rayCache;
+		memset( &rayCache, 0, sizeof( rayCache ));
+		VectorCopy( probe->origin, rayCache.sampleOrigin );
+		VectorCopy( probe->origin, rayCache.entityOrigin );
+		rayCache.rayOffset = rayOffset;
+		rayCache.boundsRadius = boundsRadius;
+		rayCache.rayLength = rayLength;
+
+		vec3_t start;
+		mleaf_t *rayLeaf = NULL;
+		if( !R_StudioAmbientPrepareRay( &rayCache, axis, start, &rayLeaf ) ||
+			!rayLeaf || rayLeaf->contents == CONTENTS_SOLID )
+			continue;
+
+		colorVec sample;
+		qboolean animated = false;
+		tracesUsed++;
+		if( R_LightSampleDir( start, g_studioAmbientDirections[axis], rayLength, &sample, &animated ))
+		{
+			R_StudioAmbientToLinear( sample, probe->cube[axis] );
+			probe->leaf[axis] = rayLeaf;
+			probe->validMask |= axisBit;
+			if( animated )
+				probe->animatedMask |= axisBit;
+		}
+	}
+
+	g_studioAmbientGridTraces += tracesUsed;
+	return tracesUsed;
 }
 
 static int R_StudioAmbientTraceAxis( cached_ambient_cube_t *cache, int axis, vec3_t color, qboolean *animated, qboolean *traced )
@@ -1457,6 +1802,7 @@ void R_StudioAmbientReset( void )
 {
 	memset( g_studioAmbientCache, 0, sizeof( g_studioAmbientCache ));
 	memset( g_studioAmbientSpatialCache, 0, sizeof( g_studioAmbientSpatialCache ));
+	R_StudioAmbientGridResetCache();
 	g_studioAmbientSpatialEntries = 0;
 	memset( g_studioLightingLastDumpTime, 0, sizeof( g_studioLightingLastDumpTime ));
 	memset( g_studioLightingLastDrawDumpTime, 0, sizeof( g_studioLightingLastDrawDumpTime ));
@@ -1476,6 +1822,9 @@ void R_StudioAmbientReset( void )
 	g_studioAmbientSpatialStoreNoLeaf = 0;
 	g_studioAmbientSpatialStoreSolidLeaf = 0;
 	g_studioAmbientSpatialStoreNoSlot = 0;
+	g_studioAmbientGridHits = 0;
+	g_studioAmbientGridMisses = 0;
+	g_studioAmbientGridTraces = 0;
 	g_studioAmbientCollecting = false;
 	g_studioAmbientNow = 0.0;
 }
@@ -1497,6 +1846,9 @@ void R_StudioAmbientBeginFrame( void )
 	g_studioAmbientSpatialStoreNoLeaf = 0;
 	g_studioAmbientSpatialStoreSolidLeaf = 0;
 	g_studioAmbientSpatialStoreNoSlot = 0;
+	g_studioAmbientGridHits = 0;
+	g_studioAmbientGridMisses = 0;
+	g_studioAmbientGridTraces = 0;
 	g_studioAmbientNow = FBitSet( RI.rvp.flags, RF_DRAW_WORLD ) ? gp_cl->time : gp_host->realtime;
 	g_studioAmbientCollecting = true;
 }
@@ -1535,6 +1887,12 @@ void R_StudioAmbientUpdate( void )
 {
 	g_studioAmbientCollecting = false;
 	int budget = (int)R_StudioAmbientClamp( r_studio_ambient_budget.value, 0.0f, 64.0f );
+	int gridBudget = 0;
+	if( r_studio_ambient_grid.value && budget >= 4 )
+	{
+		gridBudget = Q_min( 4, Q_max( 1, budget / 4 ));
+		budget -= gridBudget;
+	}
 	float staticInterval = Q_max( r_studio_ambient_static_interval.value, 0.1f );
 	float staleThreshold = Q_max( 2.0f, staticInterval * 3.0f );
 	studio_ambient_selection_t selected[STUDIO_AMBIENT_TOPK_MAX];
@@ -1658,11 +2016,18 @@ void R_StudioAmbientUpdate( void )
 		g_studioAmbientSampled++;
 	}
 
+	if( r_studio_ambient_grid.value )
+	{
+		// Give the grid its reserved share plus any entity-sampling budget left unused.
+		const int gridTraces = R_StudioAmbientGridUpdate( gridBudget + budget );
+		g_studioAmbientTraces += gridTraces;
+	}
+
 	g_studioAmbientCulled = Q_max( g_studioAmbientTested - g_studioAmbientVisibleCount, 0 );
 	if( r_studio_lighting_debug.value )
 	{
 		gEngfuncs.Con_Printf(
-			"[studio ambient] traces %d/%d, visible %d, culled %d, static-skipped %d, far-LOD %d, sampled %d, spatial-hits %d, spatial-stores %d, spatial-entries %d, store-calls %d, store-disabled %d, store-no-world %d, store-no-leaf %d, store-solid-leaf %d, store-no-slot %d\n",
+			"[studio ambient] traces %d/%d, visible %d, culled %d, static-skipped %d, far-LOD %d, sampled %d, spatial-hits %d, spatial-stores %d, spatial-entries %d, grid-traces %d, grid-probes %d, grid-hits %d, grid-misses %d, store-calls %d, store-disabled %d, store-no-world %d, store-no-leaf %d, store-solid-leaf %d, store-no-slot %d\n",
 			g_studioAmbientTraces,
 			(int)r_studio_ambient_budget.value,
 			g_studioAmbientVisibleCount,
@@ -1673,6 +2038,10 @@ void R_StudioAmbientUpdate( void )
 			g_studioAmbientSpatialHits,
 			g_studioAmbientSpatialStores,
 			g_studioAmbientSpatialEntries,
+			g_studioAmbientGridTraces,
+					g_studioAmbientGridEntries,
+			g_studioAmbientGridHits,
+			g_studioAmbientGridMisses,
 			g_studioAmbientSpatialStoreCalls,
 			g_studioAmbientSpatialStoreDisabled,
 			g_studioAmbientSpatialStoreNoWorld,
@@ -4124,6 +4493,106 @@ static void R_StudioLighting( float *lv, int bone, int flags, vec3_t normal )
  * The cache stores linear-light RGB; each squared normal component weights
  * the matching positive or negative axis sample.
  */
+/*
+ * Adapted eight-corner trilinear probe interpolation. Invalid or stale grid
+ * corners are omitted and the remaining interpolation weights are normalized,
+ * matching the behavior of Quake III's runtime entity-lighting grid lookup.
+ */
+static qboolean R_StudioAmbientGridInterpolate(
+	const cached_ambient_cube_t *cache, vec3_t result[STUDIO_AMBIENT_AXES] )
+{
+	if( !cache || !tr.worldmodel || !tr.worldmodel->nodes )
+		return false;
+
+	const float spacing = Q_min( 4096.0f, Q_max( 32.0f, r_studio_ambient_grid_spacing.value ));
+	R_StudioAmbientGridEnsureSpacing( spacing );
+
+	int base[3];
+	float fraction[3];
+	for( int axis = 0; axis < 3; ++axis )
+	{
+		const float gridPosition = cache->sampleOrigin[axis] / spacing;
+		base[axis] = (int)floorf( gridPosition );
+		fraction[axis] = gridPosition - base[axis];
+	}
+
+	for( int axis = 0; axis < STUDIO_AMBIENT_AXES; ++axis )
+		VectorClear( result[axis] );
+
+	float totalFactor = 0.0f;
+	const double staticAgeLimit = Q_max( 2.0, r_studio_ambient_static_interval.value * 3.0 );
+
+	for( int corner = 0; corner < 8; ++corner )
+	{
+		int coord[3];
+		float factor = 1.0f;
+		for( int axis = 0; axis < 3; ++axis )
+		{
+			if( corner & ( 1 << axis ))
+			{
+				coord[axis] = base[axis] + 1;
+				factor *= fraction[axis];
+			}
+			else
+			{
+				coord[axis] = base[axis];
+				factor *= 1.0f - fraction[axis];
+			}
+		}
+		if( factor <= 0.000001f )
+			continue;
+
+		studio_ambient_grid_probe_t *probe =
+			R_StudioAmbientGridFind( tr.worldmodel, coord );
+		if( !probe || ( probe->validMask & STUDIO_AMBIENT_ALL_AXES ) != STUDIO_AMBIENT_ALL_AXES )
+			continue;
+
+		cached_ambient_cube_t cornerCache = *cache;
+		VectorCopy( probe->origin, cornerCache.sampleOrigin );
+		VectorCopy( probe->origin, cornerCache.entityOrigin );
+		cornerCache.rayOffset = Q_max( spacing * 0.02f, 0.1f );
+		cornerCache.boundsRadius = spacing * 0.25f;
+		qboolean validCorner = true;
+
+		for( int axis = 0; axis < STUDIO_AMBIENT_AXES; ++axis )
+		{
+			const uint axisBit = BIT( axis );
+			const double age = g_studioAmbientNow - probe->sampleTime[axis];
+			const double ageLimit = ( probe->animatedMask & axisBit ) ?
+				STUDIO_AMBIENT_SPATIAL_ANIMATED_TTL : staticAgeLimit;
+			if( age < 0.0 || age > ageLimit )
+			{
+				validCorner = false;
+				break;
+			}
+
+			vec3_t rayStart;
+			mleaf_t *rayLeaf = NULL;
+			if( !R_StudioAmbientPrepareRay( &cornerCache, axis, rayStart, &rayLeaf ) ||
+				!rayLeaf || rayLeaf != probe->leaf[axis] )
+			{
+				validCorner = false;
+				break;
+			}
+		}
+
+		if( !validCorner )
+			continue;
+
+		for( int axis = 0; axis < STUDIO_AMBIENT_AXES; ++axis )
+			VectorMA( result[axis], factor, probe->cube[axis], result[axis] );
+		totalFactor += factor;
+	}
+
+	if( totalFactor <= 0.000001f )
+		return false;
+
+	const float inverseFactor = 1.0f / totalFactor;
+	for( int axis = 0; axis < STUDIO_AMBIENT_AXES; ++axis )
+		VectorScale( result[axis], inverseFactor, result[axis] );
+	return true;
+}
+
 static qboolean R_StudioAmbientCubeEvaluate(
 	const vec3_t worldNormal, vec3_t ambientLinear )
 {
@@ -4131,10 +4600,29 @@ static qboolean R_StudioAmbientCubeEvaluate(
 	if( index < 0 || index >= STUDIO_AMBIENT_CACHE_COUNT )
 		return false;
 
-	const cached_ambient_cube_t *cache = &g_studioAmbientCache[index];
-	if( !( cache->flags & STUDIO_AMBIENT_VALID ))
+	cached_ambient_cube_t *cache = &g_studioAmbientCache[index];
+	qboolean useGrid = false;
+	if( r_studio_ambient_grid.value )
+	{
+		const float spacing = Q_min( 4096.0f, Q_max( 32.0f, r_studio_ambient_grid_spacing.value ));
+		if( !cache->gridFrameValid || cache->gridFrame != (uint)tr.framecount ||
+			fabsf( cache->gridSpacing - spacing ) > 0.01f )
+		{
+			cache->gridValid = R_StudioAmbientGridInterpolate( cache, cache->gridCube );
+			if( cache->gridValid )
+				g_studioAmbientGridHits++;
+			else
+				g_studioAmbientGridMisses++;
+			cache->gridFrame = (uint)tr.framecount;
+			cache->gridFrameValid = true;
+			cache->gridSpacing = spacing;
+		}
+		useGrid = cache->gridValid;
+	}
+	if( !( cache->flags & STUDIO_AMBIENT_VALID ) && !useGrid )
 		return false;
 
+	const vec3_t *cube = useGrid ? cache->gridCube : cache->cube;
 	vec3_t normal;
 	VectorCopy( worldNormal, normal );
 	const float normalLength = VectorLength( normal );
@@ -4152,9 +4640,9 @@ static qboolean R_StudioAmbientCubeEvaluate(
 	for( int channel = 0; channel < 3; ++channel )
 	{
 		ambientLinear[channel] =
-			cache->cube[xAxis][channel] * xWeight +
-			cache->cube[yAxis][channel] * yWeight +
-			cache->cube[zAxis][channel] * zWeight;
+			cube[xAxis][channel] * xWeight +
+			cube[yAxis][channel] * yWeight +
+			cube[zAxis][channel] * zWeight;
 		ambientLinear[channel] = Q_max( ambientLinear[channel], 0.0f );
 	}
 	return true;
@@ -4406,6 +4894,187 @@ static void R_StudioApplySpecular( byte *color, int vertexIndex, int normalIndex
 	}
 }
 
+
+/*
+ * Add colored Blinn-Phong highlights from the local dynamic lights already
+ * selected for this studio entity. Their world-space origins and linear
+ * colors are reused; no additional light collection or BSP traces occur.
+ */
+static void R_StudioApplyDynamicSpecular( byte *color, int vertexIndex, int normalIndex )
+{
+	if( !r_studio_specular.value ||
+		!r_studio_specular_dlights.value ||
+		r_studio_specular_strength.value <= 0.0f ||
+		!r_dynamic->value ||
+		!RI.currententity ||
+		RI.currententity->curstate.rendermode == kRenderTransAdd ||
+		FBitSet( g_nFaceFlags, STUDIO_NF_FULLBRIGHT | STUDIO_NF_FLATSHADE |
+			STUDIO_NF_ADDITIVE | STUDIO_NF_CHROME ))
+		return;
+
+	if( vertexIndex < 0 || vertexIndex >= MAXSTUDIOVERTS ||
+		normalIndex < 0 || normalIndex >= MAXSTUDIOVERTS )
+		return;
+
+	vec3_t normal, viewDir;
+	VectorCopy( g_studio.worldnorms[normalIndex], normal );
+
+	float length = VectorLength( normal );
+	if( length <= 0.0001f )
+		return;
+	VectorScale( normal, 1.0f / length, normal );
+
+	// Match the existing flipped-viewmodel lighting convention.
+	if( tr.fFlipViewModel )
+		VectorNegate( normal, normal );
+
+	VectorSubtract( RI.rvp.vieworigin, g_studio.verts[vertexIndex], viewDir );
+	length = VectorLength( viewDir );
+	if( length <= 0.0001f )
+		return;
+	VectorScale( viewDir, 1.0f / length, viewDir );
+
+	const float power = Q_min( 128.0f,
+		Q_max( 1.0f, r_studio_specular_power.value ));
+	const float strength = Q_min( 1.0f,
+		Q_max( 0.0f, r_studio_specular_strength.value ));
+
+	vec3_t specularLinear = { 0.0f, 0.0f, 0.0f };
+
+	for( int i = 0; i < g_studio.numlocallights; ++i )
+	{
+		dlight_t *light = g_studio.locallight[i];
+		if( !light )
+			continue;
+
+		const float radiusSq = g_studio.locallightR2[i];
+		if( radiusSq <= 0.0f )
+			continue;
+
+		vec3_t lightDir, halfDir;
+		VectorSubtract( light->origin, g_studio.verts[vertexIndex], lightDir );
+
+		const float distanceSq = DotProduct( lightDir, lightDir );
+		if( distanceSq <= 0.0001f )
+			continue;
+
+		length = sqrtf( distanceSq );
+		VectorScale( lightDir, 1.0f / length, lightDir );
+
+		const float ndotl = DotProduct( normal, lightDir );
+		if( ndotl <= 0.0f )
+			continue;
+
+		VectorAdd( lightDir, viewDir, halfDir );
+		length = VectorLength( halfDir );
+		if( length <= 0.0001f )
+			continue;
+		VectorScale( halfDir, 1.0f / length, halfDir );
+
+		const float ndoth = Q_max( 0.0f, DotProduct( normal, halfDir ));
+
+		// Match the inverse-square distance falloff used by R_LightLambert.
+		const float attenuation = Q_min( 1.0f, radiusSq / distanceSq );
+		const float highlight = strength * powf( ndoth, power ) *
+			ndotl * attenuation;
+
+		if( highlight <= 0.0001f )
+			continue;
+
+		for( int channel = 0; channel < 3; ++channel )
+		{
+			// locallightcolor is already converted to the renderer's
+			// linear-light table range (0..1023).
+			const float lightColor = Q_min( 1.0f, Q_max(
+				0.0f, g_studio.locallightcolor[i][channel] / 1023.0f ));
+
+			specularLinear[channel] += highlight * lightColor;
+		}
+	}
+
+
+	/*
+	 * World dynamic lights live in gp_dlights, not tr.elights. Evaluate
+	 * them independently so explosions and other TE_DLIGHT effects can
+	 * produce highlights even when this entity has no attached elights.
+	 */
+	if( gp_dlights )
+	{
+		for( int i = 0; i < MAX_DLIGHTS; ++i )
+		{
+			dlight_t *light = &gp_dlights[i];
+
+			if( light->die < g_studio.time || light->radius <= 0.0f )
+				continue;
+
+			// R_AddDynamicLights treats minlight as the inner cutoff
+			// subtracted from the light's world-space radius.
+			const float effectiveRadius = light->radius - light->minlight;
+			if( effectiveRadius <= 0.0f )
+				continue;
+
+			vec3_t lightDir, halfDir;
+			VectorSubtract(
+				light->origin, g_studio.verts[vertexIndex], lightDir );
+
+			const float distanceSq = DotProduct( lightDir, lightDir );
+			if( distanceSq <= 0.0001f )
+				continue;
+
+			const float distance = sqrtf( distanceSq );
+			if( distance >= effectiveRadius )
+				continue;
+
+			VectorScale( lightDir, 1.0f / distance, lightDir );
+
+			const float ndotl = DotProduct( normal, lightDir );
+			if( ndotl <= 0.0f )
+				continue;
+
+			VectorAdd( lightDir, viewDir, halfDir );
+			length = VectorLength( halfDir );
+			if( length <= 0.0001f )
+				continue;
+			VectorScale( halfDir, 1.0f / length, halfDir );
+
+			const float ndoth = Q_max( 0.0f, DotProduct( normal, halfDir ));
+
+			// Smooth radial fade to zero at the effective light radius.
+			const float attenuation = Q_max(
+				0.0f, 1.0f - distance / effectiveRadius );
+
+			const float highlight = strength * powf( ndoth, power ) *
+				ndotl * attenuation;
+
+			if( highlight <= 0.0001f )
+				continue;
+
+			const float lightColor[3] =
+			{
+				LinearGammaTable( light->color.r << 2 ) / 1023.0f,
+				LinearGammaTable( light->color.g << 2 ) / 1023.0f,
+				LinearGammaTable( light->color.b << 2 ) / 1023.0f
+			};
+
+			for( int channel = 0; channel < 3; ++channel )
+				specularLinear[channel] += highlight * lightColor[channel];
+		}
+	}
+
+	if( VectorIsNull( specularLinear ))
+		return;
+
+	// Accumulate the colored dynamic-light highlights in linear space.
+	for( int channel = 0; channel < 3; ++channel )
+	{
+		const float base = color[channel] / 255.0f;
+		const float total = Q_min( 1.0f,
+			base * base + specularLinear[channel] );
+
+		color[channel] = (byte)( sqrtf( total ) * 255.0f + 0.5f );
+	}
+}
+
 static void R_StudioSetColorArray( short *ptricmds, vec3_t *pstudionorms, byte *color )
 {
 	const int vertexIndex = ptricmds[0];
@@ -4423,6 +5092,7 @@ static void R_StudioSetColorArray( short *ptricmds, vec3_t *pstudionorms, byte *
 		color );
 
 	R_StudioApplySpecular( color, vertexIndex, normalIndex );
+	R_StudioApplyDynamicSpecular( color, vertexIndex, normalIndex );
 }
 
 static void R_StudioSetColorBegin( short *ptricmds, vec3_t *pstudionorms )

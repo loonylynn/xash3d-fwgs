@@ -1261,11 +1261,14 @@ static void GL_InitCommands( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_lighting_debug_entity );
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_lighting_debug_model );
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_ambient_cube );
+	gEngfuncs.Cvar_RegisterVariable( &r_studio_ambient_grid );
+	gEngfuncs.Cvar_RegisterVariable( &r_studio_ambient_grid_spacing );
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_rimlight );
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_rimlight_strength );
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_specular );
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_specular_strength );
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_specular_power );
+	gEngfuncs.Cvar_RegisterVariable( &r_studio_specular_dlights );
 	gEngfuncs.Cvar_RegisterVariable( &r_ripple );
 	gEngfuncs.Cvar_RegisterVariable( &r_ripple_updatetime );
 	gEngfuncs.Cvar_RegisterVariable( &r_ripple_spawntime );
