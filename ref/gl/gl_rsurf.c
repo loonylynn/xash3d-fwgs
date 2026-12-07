@@ -3701,7 +3701,178 @@ static void R_DrawWorldTopView( mnode_t *node, uint clipflags )
 	} while( node );
 }
 
+
 /*
+================
+R_RenderWorldShadowMap
+
+Build a camera-centered directional depth map from opaque GoldSrc BSP faces,
+then apply it once as a multiplicative overlay to the visible world receivers.
+
+This is an independent Xash implementation. Its depth-pass/PCF architecture
+was informed by ioquake3 Renderer2's GPL-2.0-or-later sun-shadow implementation;
+no ioquake3 source code is copied here.
+================
+*/
+void R_RenderWorldShadowMap( void )
+{
+#if XASH_GL_STATIC
+	return;
+#else
+	if( !r_shadowmap.value || !WORLDMODEL || !WORLDMODEL->surfaces ||
+		!WORLDMODEL->numsurfaces ||
+		!FBitSet( RI.rvp.flags, RF_DRAW_WORLD ) ||
+		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_DRAW_OVERVIEW | RF_ONLY_CLIENTDRAW ) )
+		return;
+
+	const int size = bound( 128, Q_rint( r_shadowmap_size.value ), 4096 );
+	const float radius = bound( 256.0f, r_shadowmap_distance.value, 8192.0f );
+
+	vec3_t lightDir = Vec3(
+		r_shadowmap_sun_x.value,
+		r_shadowmap_sun_y.value,
+		r_shadowmap_sun_z.value );
+	if( VectorNormalize( lightDir ) <= 0.0001f )
+		return;
+
+	vec3_t referenceUp = Vec3( 0.0f, 0.0f, 1.0f );
+	if( fabsf( lightDir[2] ) > 0.98f )
+		VectorSet( referenceUp, 0.0f, 1.0f, 0.0f );
+
+	vec3_t right, up;
+	CrossProduct( lightDir, referenceUp, right );
+	if( VectorNormalize( right ) <= 0.0001f )
+		return;
+	CrossProduct( right, lightDir, up );
+	VectorNormalize( up );
+
+	// Snap the shadow camera in light-space texel increments to reduce shimmer.
+	vec3_t center = Vec3( RI.rvp.vieworigin );
+	const float texelWorldSize = ( radius * 2.0f ) / (float)size;
+	float lightX = DotProduct( center, right );
+	float lightY = DotProduct( center, up );
+	float snappedX = floorf( lightX / texelWorldSize + 0.5f ) * texelWorldSize;
+	float snappedY = floorf( lightY / texelWorldSize + 0.5f ) * texelWorldSize;
+	for( int i = 0; i < 3; i++ )
+	{
+		center[i] += right[i] * ( snappedX - lightX );
+		center[i] += up[i] * ( snappedY - lightY );
+	}
+
+	vec3_t eye;
+	VectorMA( center, -radius, lightDir, eye );
+
+	matrix4x4 lightView, lightProjection, lightViewProjection, identity;
+	Matrix4x4_LoadIdentity( lightView );
+	for( int i = 0; i < 3; i++ )
+	{
+		lightView[0][i] = right[i];
+		lightView[1][i] = up[i];
+		lightView[2][i] = -lightDir[i];
+	}
+	lightView[0][3] = -DotProduct( right, eye );
+	lightView[1][3] = -DotProduct( up, eye );
+	lightView[2][3] = DotProduct( lightDir, eye );
+
+	Matrix4x4_CreateOrtho(
+		lightProjection,
+		-radius, radius, -radius, radius,
+		0.1f, radius * 2.0f );
+	Matrix4x4_Concat( lightViewProjection, lightProjection, lightView );
+
+	if( !GL_BeginShadowMap( size ))
+		return;
+
+	// Render the world BSP into the depth-only texture using world-space vertices.
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( lightViewProjection );
+	Matrix4x4_LoadIdentity( identity );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( identity );
+
+	for( int i = 0; i < WORLDMODEL->numsurfaces; i++ )
+	{
+		msurface_t *surf = &WORLDMODEL->surfaces[i];
+		if( !surf->polys ||
+			FBitSet( surf->flags, SURF_DRAWSKY | SURF_DRAWTURB | SURF_TRANSPARENT ))
+			continue;
+
+		for( glpoly2_t *poly = surf->polys; poly; poly = poly->next )
+		{
+			if( poly->numverts < 3 )
+				continue;
+
+			pglBegin( GL_POLYGON );
+			for( int v = 0; v < poly->numverts; v++ )
+				pglVertex3fv( poly->verts[v] );
+			pglEnd();
+		}
+	}
+
+	GL_EndShadowMap();
+
+	float shadowMatrix[16];
+	Matrix4x4_ToArrayFloatGL( lightViewProjection, shadowMatrix );
+	if( !GL2_SetShadowMapEffect(
+		true, GL_GetShadowMapTexture(), shadowMatrix,
+		r_shadowmap_strength.value, r_shadowmap_bias.value, size ))
+		return;
+
+	GLint oldDepthFunc = GL_LEQUAL;
+	GLint oldBlendSrc = GL_SRC_ALPHA;
+	GLint oldBlendDst = GL_ONE_MINUS_SRC_ALPHA;
+	GLboolean oldDepthWrite = GL_TRUE;
+	GLboolean oldBlend = pglIsEnabled( GL_BLEND );
+	GLboolean oldAlphaTest = pglIsEnabled( GL_ALPHA_TEST );
+	GLboolean oldFog = pglIsEnabled( GL_FOG );
+	pglGetIntegerv( GL_DEPTH_FUNC, &oldDepthFunc );
+	pglGetIntegerv( GL_BLEND_SRC, &oldBlendSrc );
+	pglGetIntegerv( GL_BLEND_DST, &oldBlendDst );
+	pglGetBooleanv( GL_DEPTH_WRITEMASK, &oldDepthWrite );
+
+	// Multiplicative receiver pass: lit pixels stay unchanged, shadowed pixels darken.
+	pglDepthFunc( GL_LEQUAL );
+	pglDepthMask( GL_FALSE );
+	pglDisable( GL_ALPHA_TEST );
+	pglDisable( GL_FOG );
+	pglEnable( GL_BLEND );
+	pglBlendFunc( GL_DST_COLOR, GL_ZERO );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+
+	for( int i = 0; i < WORLDMODEL->numsurfaces; i++ )
+	{
+		msurface_t *surf = &WORLDMODEL->surfaces[i];
+		if( surf->visframe != tr.framecount || !surf->polys ||
+			FBitSet( surf->flags, SURF_DRAWSKY | SURF_DRAWTURB | SURF_TRANSPARENT ))
+			continue;
+
+		for( glpoly2_t *poly = surf->polys; poly; poly = poly->next )
+		{
+			if( poly->numverts < 3 )
+				continue;
+
+			pglBegin( GL_POLYGON );
+			for( int v = 0; v < poly->numverts; v++ )
+				pglVertex3fv( poly->verts[v] );
+			pglEnd();
+		}
+	}
+
+	GL2_SetShadowMapEffect( false, 0, NULL, 0.0f, 0.0f, size );
+	pglBlendFunc( oldBlendSrc, oldBlendDst );
+	if( oldBlend ) pglEnable( GL_BLEND ); else pglDisable( GL_BLEND );
+	if( oldAlphaTest ) pglEnable( GL_ALPHA_TEST ); else pglDisable( GL_ALPHA_TEST );
+	if( oldFog ) pglEnable( GL_FOG ); else pglDisable( GL_FOG );
+	pglDepthMask( oldDepthWrite );
+	pglDepthFunc( oldDepthFunc );
+#endif
+}
+
+/*
+=============
+R_DrawWorld
+=============
+*//*
 =============
 R_DrawWorld
 =============
@@ -3749,6 +3920,7 @@ void R_DrawWorld( void )
 		R_BlendLightmaps();
 		R_RenderFullbrights( R_HasEnabledVBO( ));
 		R_RenderDetails( R_HasEnabledVBO() ? 2 : 3 );
+		R_RenderWorldShadowMap();
 		R_DrawTriangleOutlines();
 
 		if( skychain )
