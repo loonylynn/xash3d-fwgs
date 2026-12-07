@@ -179,8 +179,6 @@
 "}\n"
 "#endif\n"
 "\n"
-"void main()\n"
-"{\n"
 "#if FEAT_SHADOW_MAP\n"
 "float ShadowVisibility(vec4 shadowCoord)\n"
 "{\n"
@@ -202,6 +200,10 @@
 "}\n"
 "#endif\n"
 "\n"
+
+"void main()\n"
+"{\n"
+
 
 "#if FEAT_BLOOM\n"
 "    vec3 bloomColor;\n"
