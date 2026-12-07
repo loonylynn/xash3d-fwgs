@@ -17,6 +17,9 @@ GNU General Public License for more details.
 #include <stdlib.h>
 
 #include "gl_local.h"
+#if !XASH_GL_STATIC
+#include "gl2_shim/gl2_shim.h"
+#endif
 
 #if !XASH_GLES || !XASH_GL_STATIC
 
@@ -39,6 +42,15 @@ static GLint s_temporalLocDepthTolerance = -1;
 static qboolean s_filmGrainSourceFailed;
 
 #if XASH_GL_STATIC
+static qboolean s_bloomProgramFailed;
+static GLuint s_bloomProgram;
+static GLint s_bloomLocScene = -1;
+static GLint s_bloomLocThreshold = -1;
+static GLint s_bloomLocExtract = -1;
+static GLint s_bloomLocOffset = -1;
+#endif
+
+#if XASH_GL_STATIC
 static qboolean s_filmGrainFailed;
 static GLuint s_filmGrainProgram;
 static GLint s_filmGrainLocStrength = -1;
@@ -51,6 +63,11 @@ static void GL_FreeTemporalProgram( void );
 static void GL_FreeTemporalResources( void );
 static void GL_FreeClassicDOFResources( void );
 static void GL_FreeFilmGrainResources( void );
+static void GL_FreeBloomResources( void );
+static qboolean GL_EnsureBloomResources( int width, int height );
+#if XASH_GL_STATIC
+static void GL_FreeBloomProgram( void );
+#endif
 static qboolean GL_EnsureClassicDOFSource( int width, int height );
 static qboolean GL_EnsureFilmGrainSource( int width, int height );
 static void GL_TemporalDebugDrainErrors( const char *stage, unsigned int stageBit );
@@ -446,6 +463,54 @@ static qboolean GL_EnsureFilmGrainSource( int width, int height )
 }
 
 
+static void GL_FreeBloomResources( void )
+{
+	GL_FreeRenderTarget( &tr.targets.bloom[0] );
+	GL_FreeRenderTarget( &tr.targets.bloom[1] );
+	tr.targets.bloom_width = 0;
+	tr.targets.bloom_height = 0;
+	tr.targets.bloom_failed = false;
+#if XASH_GL_STATIC
+	GL_FreeBloomProgram();
+#endif
+}
+
+
+static qboolean GL_EnsureBloomResources( int width, int height )
+{
+	if( width < 1 || height < 1 )
+		return false;
+
+	if( tr.targets.bloom_width != width || tr.targets.bloom_height != height )
+	{
+		GL_FreeRenderTarget( &tr.targets.bloom[0] );
+		GL_FreeRenderTarget( &tr.targets.bloom[1] );
+		tr.targets.bloom_width = width;
+		tr.targets.bloom_height = height;
+		tr.targets.bloom_failed = false;
+	}
+
+	if( tr.targets.bloom_failed )
+		return false;
+
+	if( tr.targets.bloom[0].fbo && tr.targets.bloom[0].texnum &&
+		tr.targets.bloom[1].fbo && tr.targets.bloom[1].texnum )
+		return true;
+
+	if( !GL_CreateRenderTarget( &tr.targets.bloom[0], "*fbo_bloom_a", width, height, 0, RT_COLOR_TEXTURE ) ||
+		!GL_CreateRenderTarget( &tr.targets.bloom[1], "*fbo_bloom_b", width, height, 0, RT_COLOR_TEXTURE ) )
+	{
+		GL_FreeRenderTarget( &tr.targets.bloom[0] );
+		GL_FreeRenderTarget( &tr.targets.bloom[1] );
+		tr.targets.bloom_failed = true;
+		gEngfuncs.Con_Printf( S_WARN "Bloom: couldn't create %dx%d reduced-resolution targets; bloom disabled until resize or toggle\n", width, height );
+		return false;
+	}
+
+	return true;
+}
+
+
 /*
 ================
 GL_FreeRenderTargets
@@ -455,6 +520,7 @@ deletes all render targets, rendering goes directly to the window afterwards
 */
 void GL_FreeRenderTargets( void )
 {
+	GL_FreeBloomResources();
 	GL_FreeFilmGrainResources();
 	GL_FreeClassicDOFResources();
 	GL_FreeTemporalResources();
@@ -539,9 +605,12 @@ void GL_CheckRenderTargets( void )
 	qboolean blurWanted = blurStrength > 0.0001f;
 	qboolean dofWanted = r_classic_dof.value > 0.0001f;
 	qboolean grainWanted = r_film_grain.value > 0.0001f;
-	qboolean wanted = scale != 1.0f || blurWanted || dofWanted || grainWanted;
+	qboolean bloomWanted = r_bloom.value > 0.0001f;
+	qboolean wanted = scale != 1.0f || blurWanted || dofWanted || grainWanted || bloomWanted;
 
 	GL_GetWindowSize( &width, &height );
+	const int bloomHeight = Q_min( height, Q_max( 1, Q_rint( r_bloom_resolution.value * 0.75f )));
+	const int bloomWidth = Q_min( width, Q_max( 1, Q_rint( (float)width * bloomHeight / Q_max( height, 1 ))));
 
         if( !blurWanted )
 		GL_FreeTemporalResources();
@@ -551,6 +620,9 @@ void GL_CheckRenderTargets( void )
 
 	if( !grainWanted )
 		GL_FreeFilmGrainResources();
+
+	if( !bloomWanted )
+		GL_FreeBloomResources();
 
 	if( FBitSet( r_scene_scale.flags, FCVAR_CHANGED ))
 	{
@@ -581,6 +653,8 @@ void GL_CheckRenderTargets( void )
 			GL_EnsureClassicDOFSource( scene_width, scene_height );
 		if( grainWanted )
 			GL_EnsureFilmGrainSource( width, height );
+		if( bloomWanted )
+			GL_EnsureBloomResources( bloomWidth, bloomHeight );
 
 		pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
 		glState.sceneTargetDrawn = false;
@@ -618,6 +692,8 @@ void GL_CheckRenderTargets( void )
 		GL_EnsureClassicDOFSource( scene_width, scene_height );
 	if( grainWanted )
 		GL_EnsureFilmGrainSource( width, height );
+	if( bloomWanted )
+		GL_EnsureBloomResources( bloomWidth, bloomHeight );
 	gEngfuncs.Con_Reportf( "%s: scene %dx%d (%dx MSAA), screen %dx%d\n", __func__, scene_width, scene_height, samples, width, height );
 
 	pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
@@ -1828,6 +1904,325 @@ static qboolean GL_EnsureFilmGrainProgram( void )
 	return true;
 }
 #endif
+
+
+/* DarkPlaces-derived bloom shaders and post-process pass. */
+
+
+#if XASH_GL_STATIC
+static const char s_bloomVertexShader[] =
+	"#version 120\n"
+	"varying vec2 vTexCoord;\n"
+	"void main()\n"
+	"{\n"
+	"    gl_Position = ftransform();\n"
+	"    vTexCoord = gl_MultiTexCoord0.st;\n"
+	"}\n";
+
+static const char s_bloomFragmentShader[] =
+	"#version 120\n"
+	"uniform sampler2D uScene;\n"
+	"uniform float uBloomThreshold;\n"
+	"uniform float uBloomExtract;\n"
+	"uniform vec2 uBloomOffset;\n"
+	"varying vec2 vTexCoord;\n"
+	"void main()\n"
+	"{\n"
+	"    vec3 bloomColor;\n"
+	"    if (uBloomExtract > 0.5)\n"
+	"        bloomColor = max(texture2D(uScene, vTexCoord).rgb - vec3(uBloomThreshold), vec3(0.0));\n"
+	"    else\n"
+	"    {\n"
+	"        vec2 offset = uBloomOffset;\n"
+	"        bloomColor = texture2D(uScene, vTexCoord).rgb * 0.40;\n"
+	"        bloomColor += (texture2D(uScene, vTexCoord + offset).rgb + texture2D(uScene, vTexCoord - offset).rgb) * 0.24;\n"
+	"        bloomColor += (texture2D(uScene, vTexCoord + offset * 2.0).rgb + texture2D(uScene, vTexCoord - offset * 2.0).rgb) * 0.06;\n"
+	"    }\n"
+	"    gl_FragColor = vec4(bloomColor, 1.0);\n"
+	"}\n";
+
+static GLuint GL_CompileBloomShader( GLenum type, const char *source )
+{
+	GLuint shader = pglCreateShaderObjectARB( type );
+	if( !shader )
+		return 0;
+
+	const GLcharARB *shaderSource = (const GLcharARB *)source;
+	pglShaderSourceARB( shader, 1, &shaderSource, NULL );
+	pglCompileShaderARB( shader );
+
+	GLint compiled = 0;
+	pglGetObjectParameterivARB( shader, GL_OBJECT_COMPILE_STATUS_ARB, &compiled );
+	if( !compiled )
+	{
+		GLint logLength = 0;
+		pglGetObjectParameterivARB( shader, GL_OBJECT_INFO_LOG_LENGTH_ARB, &logLength );
+		if( logLength > 1 )
+		{
+			char log[2048] = { 0 };
+			GLsizei written = 0;
+			pglGetInfoLogARB( shader, sizeof( log ) - 1, &written, (GLcharARB *)log );
+			gEngfuncs.Con_Printf( S_WARN "Bloom shader compile error:\n%s\n", log );
+		}
+		pglDeleteObjectARB( shader );
+		return 0;
+	}
+	return shader;
+}
+
+static void GL_FreeBloomProgram( void )
+{
+	if( s_bloomProgram && GL_Support( GL_SHADER_OBJECTS_EXT ))
+		pglDeleteObjectARB( s_bloomProgram );
+	s_bloomProgram = 0;
+	s_bloomProgramFailed = false;
+	s_bloomLocScene = -1;
+	s_bloomLocThreshold = -1;
+	s_bloomLocExtract = -1;
+	s_bloomLocOffset = -1;
+}
+
+static qboolean GL_EnsureBloomProgram( void )
+{
+	if( s_bloomProgram )
+		return true;
+	if( s_bloomProgramFailed || !GL_Support( GL_SHADER_OBJECTS_EXT ) || !GL_Support( GL_SHADER_GLSL100_EXT ))
+	{
+		s_bloomProgramFailed = true;
+		return false;
+	}
+
+	GLuint vertexShader = GL_CompileBloomShader( GL_VERTEX_SHADER_ARB, s_bloomVertexShader );
+	if( !vertexShader )
+	{
+		s_bloomProgramFailed = true;
+		return false;
+	}
+	GLuint fragmentShader = GL_CompileBloomShader( GL_FRAGMENT_SHADER_ARB, s_bloomFragmentShader );
+	if( !fragmentShader )
+	{
+		pglDeleteObjectARB( vertexShader );
+		s_bloomProgramFailed = true;
+		return false;
+	}
+
+	GLuint program = pglCreateProgramObjectARB();
+	if( !program )
+	{
+		pglDeleteObjectARB( vertexShader );
+		pglDeleteObjectARB( fragmentShader );
+		s_bloomProgramFailed = true;
+		return false;
+	}
+	pglAttachObjectARB( program, vertexShader );
+	pglAttachObjectARB( program, fragmentShader );
+	pglLinkProgramARB( program );
+	pglDeleteObjectARB( vertexShader );
+	pglDeleteObjectARB( fragmentShader );
+
+	GLint linked = 0;
+	pglGetObjectParameterivARB( program, GL_OBJECT_LINK_STATUS_ARB, &linked );
+	if( !linked )
+	{
+		GLint logLength = 0;
+		pglGetObjectParameterivARB( program, GL_OBJECT_INFO_LOG_LENGTH_ARB, &logLength );
+		if( logLength > 1 )
+		{
+			char log[2048] = { 0 };
+			GLsizei written = 0;
+			pglGetInfoLogARB( program, sizeof( log ) - 1, &written, (GLcharARB *)log );
+			gEngfuncs.Con_Printf( S_WARN "Bloom program link error:\n%s\n", log );
+		}
+		pglDeleteObjectARB( program );
+		s_bloomProgramFailed = true;
+		return false;
+	}
+
+	s_bloomProgram = program;
+	s_bloomLocScene = pglGetUniformLocationARB( program, "uScene" );
+	s_bloomLocThreshold = pglGetUniformLocationARB( program, "uBloomThreshold" );
+	s_bloomLocExtract = pglGetUniformLocationARB( program, "uBloomExtract" );
+	s_bloomLocOffset = pglGetUniformLocationARB( program, "uBloomOffset" );
+	if( s_bloomLocScene < 0 || s_bloomLocThreshold < 0 || s_bloomLocExtract < 0 || s_bloomLocOffset < 0 )
+	{
+		GL_FreeBloomProgram();
+		s_bloomProgramFailed = true;
+		return false;
+	}
+
+	pglUseProgramObjectARB( s_bloomProgram );
+	pglUniform1iARB( s_bloomLocScene, 0 );
+	pglUseProgramObjectARB( 0 );
+	return true;
+}
+#endif
+
+static qboolean GL_SetBloomEffect( qboolean enabled, float threshold, float extract, float offsetX, float offsetY )
+{
+#if XASH_GL_STATIC
+	if( !enabled )
+	{
+		if( GL_Support( GL_SHADER_OBJECTS_EXT ))
+			pglUseProgramObjectARB( 0 );
+		return true;
+	}
+	if( !GL_EnsureBloomProgram() )
+		return false;
+	pglUseProgramObjectARB( s_bloomProgram );
+	pglUniform1fARB( s_bloomLocThreshold, bound( 0.0f, threshold, 1.0f ));
+	pglUniform1fARB( s_bloomLocExtract, bound( 0.0f, extract, 1.0f ));
+	pglUniform2fARB( s_bloomLocOffset, offsetX, offsetY );
+	return true;
+#else
+	return GL2_SetBloomEffect( enabled, threshold, extract, offsetX, offsetY );
+#endif
+}
+
+static void GL_DrawBloomComposite( const gl_rendertarget_t *source, int width, int height, float intensity )
+{
+	if( !source || !source->texnum || intensity <= 0.0001f )
+		return;
+
+	GLint oldCull = glState.faceCull;
+	pglViewport( 0, 0, width, height );
+	matrix4x4 projection, modelview;
+	Matrix4x4_CreateOrtho( projection, 0, width, height, 0, -99999, 99999 );
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( projection );
+	Matrix4x4_LoadIdentity( modelview );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( modelview );
+
+	GL_Cull( GL_NONE );
+	pglDisable( GL_DEPTH_TEST );
+	pglDepthMask( GL_FALSE );
+	pglDisable( GL_ALPHA_TEST );
+	pglDisable( GL_FOG );
+	pglDisable( GL_STENCIL_TEST );
+	pglDisable( GL_SCISSOR_TEST );
+	pglEnable( GL_BLEND );
+	pglBlendFunc( GL_ONE, GL_ONE );
+	pglColor4f( intensity, intensity, intensity, 1.0f );
+
+	GL_Bind( XASH_TEXTURE0, source->texnum );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+	pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
+	pglBegin( GL_QUADS );
+		pglTexCoord2f( 0.0f, 1.0f ); pglVertex2f( 0.0f, 0.0f );
+		pglTexCoord2f( 1.0f, 1.0f ); pglVertex2f( width, 0.0f );
+		pglTexCoord2f( 1.0f, 0.0f ); pglVertex2f( width, height );
+		pglTexCoord2f( 0.0f, 0.0f ); pglVertex2f( 0.0f, height );
+	pglEnd();
+
+	pglDisable( GL_BLEND );
+	pglEnable( GL_DEPTH_TEST );
+	pglDepthMask( GL_TRUE );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	GL_Cull( oldCull );
+	pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
+	GL_CleanupAllTextureUnits();
+	GL_SelectTexture( XASH_TEXTURE0 );
+}
+
+/*
+================
+GL_ApplyBloom
+
+Low-resolution bright-pass extraction, separable blur and additive composite.
+The extraction/downsample, two-axis blur and additive composition are adapted
+from DarkPlaces Engine's R_Bloom_MakeTexture() / R_BlendView() in gl_rmain.c.
+Original source header: Copyright (C) 1996-1997 Id Software, Inc.; GNU GPL
+version 2, or (at your option) any later version. See the bloom port note.
+================
+*/
+void GL_ApplyBloom( void )
+{
+	const gl_rendertarget_t *screen = &tr.targets.screen;
+	gl_rendertarget_t *bright = &tr.targets.bloom[0];
+	gl_rendertarget_t *blur = &tr.targets.bloom[1];
+	const float threshold = bound( 0.0f, r_bloom_threshold.value, 1.0f );
+	const float intensity = bound( 0.0f, r_bloom_intensity.value, 1.0f );
+	const float radius = bound( 0.25f, r_bloom_radius.value, 8.0f );
+	GLint oldCull = glState.faceCull;
+	matrix4x4 projection, modelview;
+
+	if( r_bloom.value <= 0.0001f || intensity <= 0.0001f ||
+		!GL_RenderTargetsActive() || !screen->fbo || !screen->texnum ||
+		!bright->fbo || !bright->texnum || !blur->fbo || !blur->texnum ||
+		tr.targets.bloom_failed ||
+		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW | RF_DRAW_OVERVIEW ))
+		return;
+
+	/* Bloom passes cover their complete targets; do not inherit world scissor/stencil state. */
+	pglDisable( GL_SCISSOR_TEST );
+	pglDisable( GL_STENCIL_TEST );
+	GL_BindScreenTarget();
+
+	/* Pass 1: downsample and isolate bright pixels. */
+	pglBindFramebuffer( GL_FRAMEBUFFER, bright->fbo );
+	if( !GL_SetBloomEffect( true, threshold, 1.0f, 0.0f, 0.0f ))
+	{
+		GL_SetBloomEffect( false, 0.0f, 0.0f, 0.0f, 0.0f );
+		goto bloom_cleanup;
+	}
+	GL_DrawTargetQuad( screen, 0, 0, bright->width, bright->height, GL_LINEAR, 1.0f );
+	GL_SetBloomEffect( false, 0.0f, 0.0f, 0.0f, 0.0f );
+
+	/* Pass 2: horizontal low-cost five-tap blur. */
+	pglBindFramebuffer( GL_FRAMEBUFFER, blur->fbo );
+	if( !GL_SetBloomEffect( true, 0.0f, 0.0f, radius / (float)bright->width, 0.0f ))
+	{
+		GL_SetBloomEffect( false, 0.0f, 0.0f, 0.0f, 0.0f );
+		goto bloom_cleanup;
+	}
+	GL_DrawTargetQuad( bright, 0, 0, blur->width, blur->height, GL_LINEAR, 1.0f );
+	GL_SetBloomEffect( false, 0.0f, 0.0f, 0.0f, 0.0f );
+
+	/* Pass 3: vertical blur back into the first target. */
+	pglBindFramebuffer( GL_FRAMEBUFFER, bright->fbo );
+	if( !GL_SetBloomEffect( true, 0.0f, 0.0f, 0.0f, radius / (float)bright->height ))
+	{
+		GL_SetBloomEffect( false, 0.0f, 0.0f, 0.0f, 0.0f );
+		goto bloom_cleanup;
+	}
+	GL_DrawTargetQuad( blur, 0, 0, bright->width, bright->height, GL_LINEAR, 1.0f );
+	GL_SetBloomEffect( false, 0.0f, 0.0f, 0.0f, 0.0f );
+
+	/* Final additive composite over the completed scene. */
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	GL_DrawBloomComposite( bright, screen->width, screen->height, intensity );
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+
+bloom_cleanup:
+	GL_SetBloomEffect( false, 0.0f, 0.0f, 0.0f, 0.0f );
+
+	/* Never leave an intermediate bloom framebuffer active. */
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+
+	/* Restore the full-screen viewport and post-process matrices. */
+	pglViewport( 0, 0, screen->width, screen->height );
+	Matrix4x4_CreateOrtho( projection, 0, screen->width, screen->height, 0, -99999, 99999 );
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( projection );
+
+	Matrix4x4_LoadIdentity( modelview );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( modelview );
+
+	/* Restore the state changed by the fullscreen target/composite passes. */
+	pglDisable( GL_BLEND );
+	pglEnable( GL_DEPTH_TEST );
+	pglDepthMask( GL_TRUE );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	GL_Cull( oldCull );
+
+	GL_CleanupAllTextureUnits();
+	GL_SelectTexture( XASH_TEXTURE0 );
+
+}
+
+
 
 
 /*
