@@ -3724,9 +3724,15 @@ void R_RenderWorldShadowMap( void )
 		!FBitSet( RI.rvp.flags, RF_DRAW_WORLD ) ||
 		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_DRAW_OVERVIEW | RF_ONLY_CLIENTDRAW ) )
 		return;
+	if( !GL2_SetShadowMapEffect( false, 0, NULL, 0.0f, 0.0f, 0 ))
+		return;
 
 	const int size = bound( 128, Q_rint( r_shadowmap_size.value ), 4096 );
 	const float radius = bound( 256.0f, r_shadowmap_distance.value, 8192.0f );
+	const int firstSurface = WORLDMODEL->firstmodelsurface;
+	const int endSurface = firstSurface + WORLDMODEL->nummodelsurfaces;
+	if( firstSurface < 0 || endSurface <= firstSurface || endSurface > WORLDMODEL->numsurfaces )
+		return;
 
 	vec3_t lightDir = Vec3(
 		r_shadowmap_sun_x.value,
@@ -3790,7 +3796,7 @@ void R_RenderWorldShadowMap( void )
 	pglMatrixMode( GL_MODELVIEW );
 	GL_LoadMatrix( identity );
 
-	for( int i = 0; i < WORLDMODEL->numsurfaces; i++ )
+	for( int i = firstSurface; i < endSurface; i++ )
 	{
 		msurface_t *surf = &WORLDMODEL->surfaces[i];
 		if( !surf->polys ||
@@ -3839,7 +3845,7 @@ void R_RenderWorldShadowMap( void )
 	pglBlendFunc( GL_DST_COLOR, GL_ZERO );
 	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
 
-	for( int i = 0; i < WORLDMODEL->numsurfaces; i++ )
+	for( int i = firstSurface; i < endSurface; i++ )
 	{
 		msurface_t *surf = &WORLDMODEL->surfaces[i];
 		if( surf->visframe != tr.framecount || !surf->polys ||
