@@ -41,6 +41,40 @@ static GLint s_temporalLocDepthTolerance = -1;
 
 static qboolean s_filmGrainSourceFailed;
 
+typedef struct
+{
+	GLint framebuffer;
+	GLint viewport[4];
+	GLint drawBuffer;
+	GLint readBuffer;
+	GLint depthFunc;
+	GLint cullFace;
+	GLint activeTMU;
+	GLboolean depthWrite;
+	GLboolean colorWrite[4];
+	GLboolean depthTest;
+	GLboolean blend;
+	GLboolean alphaTest;
+	GLboolean fog;
+	GLboolean scissor;
+	GLboolean stencil;
+	GLboolean cull;
+	GLboolean polygonOffset;
+	qboolean active;
+} gl_shadowmap_saved_state_t;
+
+static GLuint s_shadowMapFBO;
+static GLuint s_shadowMapTexture;
+static int s_shadowMapSize;
+static gl_shadowmap_saved_state_t s_shadowMapSaved;
+
+static void GL_RestoreCapability( GLenum capability, GLboolean enabled )
+{
+	if( enabled ) pglEnable( capability );
+	else pglDisable( capability );
+}
+
+
 #if XASH_GL_STATIC
 static qboolean s_bloomProgramFailed;
 static GLuint s_bloomProgram;
@@ -210,6 +244,184 @@ static qboolean GL_CreateRenderTarget( gl_rendertarget_t *rt, const char *name, 
 	return true;
 }
 
+
+
+static qboolean GL_EnsureTemporalDepth
+static qboolean GL_EnsureShadowMap( int size )
+{
+	if( size < 128 || size > 4096 )
+		return false;
+
+	if( s_shadowMapFBO && s_shadowMapTexture && s_shadowMapSize == size )
+		return true;
+
+	if( s_shadowMapFBO )
+		pglDeleteFramebuffers( 1, &s_shadowMapFBO );
+	if( s_shadowMapTexture )
+		pglDeleteTextures( 1, &s_shadowMapTexture );
+
+	s_shadowMapFBO = 0;
+	s_shadowMapTexture = 0;
+	s_shadowMapSize = 0;
+
+	if( !GL_Support( GL_FRAMEBUFFER_OBJECT_EXT ) ||
+		!GL_Support( GL_DEPTH_TEXTURE ) ||
+		!GL_Support( GL_SHADER_OBJECTS_EXT ) ||
+		!GL_Support( GL_SHADER_GLSL100_EXT ) ||
+		glConfig.max_teximage_units < 3 )
+		return false;
+
+	const int previousTMU = glState.activeTMU;
+	GL_SelectTexture( XASH_TEXTURE0 );
+	GLint previousTexture = 0;
+	pglGetIntegerv( GL_TEXTURE_BINDING_2D, &previousTexture );
+
+	pglGenTextures( 1, &s_shadowMapTexture );
+	pglBindTexture( GL_TEXTURE_2D, s_shadowMapTexture );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+	pglTexImage2D(
+		GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24,
+		size, size, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL );
+
+	GLint previousFramebuffer = 0;
+	pglGetIntegerv( GL_FRAMEBUFFER_BINDING, &previousFramebuffer );
+	pglGenFramebuffers( 1, &s_shadowMapFBO );
+	pglBindFramebuffer( GL_FRAMEBUFFER, s_shadowMapFBO );
+	pglFramebufferTexture2D(
+		GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, s_shadowMapTexture, 0 );
+	pglDrawBuffer( GL_NONE );
+	pglReadBuffer( GL_NONE );
+
+	GLenum status = pglCheckFramebufferStatus( GL_FRAMEBUFFER );
+	pglBindFramebuffer( GL_FRAMEBUFFER, previousFramebuffer );
+	pglBindTexture( GL_TEXTURE_2D, previousTexture );
+	glState.currentTextures[0] = 0;
+	glState.currentTextureTargets[0] = GL_TEXTURE_2D;
+	GL_SelectTexture( XASH_TEXTURE0 + previousTMU );
+
+	if( status != GL_FRAMEBUFFER_COMPLETE )
+	{
+		gEngfuncs.Con_Printf( S_WARN "Directional shadow map: depth framebuffer incomplete (0x%x)\\n", status );
+		if( s_shadowMapFBO )
+			pglDeleteFramebuffers( 1, &s_shadowMapFBO );
+		if( s_shadowMapTexture )
+			pglDeleteTextures( 1, &s_shadowMapTexture );
+		s_shadowMapFBO = s_shadowMapTexture = 0;
+		return false;
+	}
+
+	s_shadowMapSize = size;
+	return true;
+}
+
+
+qboolean GL_BeginShadowMap( int size )
+{
+	if( s_shadowMapSaved.active || !GL_EnsureShadowMap( size ))
+		return false;
+
+	memset( &s_shadowMapSaved, 0, sizeof( s_shadowMapSaved ));
+	pglGetIntegerv( GL_FRAMEBUFFER_BINDING, &s_shadowMapSaved.framebuffer );
+	pglGetIntegerv( GL_VIEWPORT, s_shadowMapSaved.viewport );
+	pglGetIntegerv( GL_DRAW_BUFFER, &s_shadowMapSaved.drawBuffer );
+	pglGetIntegerv( GL_READ_BUFFER, &s_shadowMapSaved.readBuffer );
+	pglGetIntegerv( GL_DEPTH_FUNC, &s_shadowMapSaved.depthFunc );
+	pglGetIntegerv( GL_CULL_FACE_MODE, &s_shadowMapSaved.cullFace );
+	s_shadowMapSaved.activeTMU = glState.activeTMU;
+	pglGetBooleanv( GL_DEPTH_WRITEMASK, &s_shadowMapSaved.depthWrite );
+	pglGetBooleanv( GL_COLOR_WRITEMASK, s_shadowMapSaved.colorWrite );
+	s_shadowMapSaved.depthTest = pglIsEnabled( GL_DEPTH_TEST );
+	s_shadowMapSaved.blend = pglIsEnabled( GL_BLEND );
+	s_shadowMapSaved.alphaTest = pglIsEnabled( GL_ALPHA_TEST );
+	s_shadowMapSaved.fog = pglIsEnabled( GL_FOG );
+	s_shadowMapSaved.scissor = pglIsEnabled( GL_SCISSOR_TEST );
+	s_shadowMapSaved.stencil = pglIsEnabled( GL_STENCIL_TEST );
+	s_shadowMapSaved.cull = pglIsEnabled( GL_CULL_FACE );
+	s_shadowMapSaved.polygonOffset = pglIsEnabled( GL_POLYGON_OFFSET_FILL );
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, s_shadowMapFBO );
+	pglDrawBuffer( GL_NONE );
+	pglReadBuffer( GL_NONE );
+	pglViewport( 0, 0, size, size );
+	pglColorMask( GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE );
+	pglEnable( GL_DEPTH_TEST );
+	pglDepthMask( GL_TRUE );
+	pglDepthFunc( GL_LESS );
+	pglDisable( GL_BLEND );
+	pglDisable( GL_ALPHA_TEST );
+	pglDisable( GL_FOG );
+	pglDisable( GL_SCISSOR_TEST );
+	pglDisable( GL_STENCIL_TEST );
+	pglDisable( GL_POLYGON_OFFSET_FILL );
+	GL_Cull( GL_NONE );
+	pglClearDepth( 1.0 );
+	pglClear( GL_DEPTH_BUFFER_BIT );
+
+	s_shadowMapSaved.active = true;
+	return true;
+}
+
+
+void GL_EndShadowMap( void )
+{
+	if( !s_shadowMapSaved.active )
+		return;
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, s_shadowMapSaved.framebuffer );
+	pglDrawBuffer( s_shadowMapSaved.drawBuffer );
+	pglReadBuffer( s_shadowMapSaved.readBuffer );
+	pglViewport(
+		s_shadowMapSaved.viewport[0], s_shadowMapSaved.viewport[1],
+		s_shadowMapSaved.viewport[2], s_shadowMapSaved.viewport[3] );
+
+	pglColorMask(
+		s_shadowMapSaved.colorWrite[0], s_shadowMapSaved.colorWrite[1],
+		s_shadowMapSaved.colorWrite[2], s_shadowMapSaved.colorWrite[3] );
+	pglDepthMask( s_shadowMapSaved.depthWrite );
+	pglDepthFunc( s_shadowMapSaved.depthFunc );
+	GL_RestoreCapability( GL_DEPTH_TEST, s_shadowMapSaved.depthTest );
+	GL_RestoreCapability( GL_BLEND, s_shadowMapSaved.blend );
+	GL_RestoreCapability( GL_ALPHA_TEST, s_shadowMapSaved.alphaTest );
+	GL_RestoreCapability( GL_FOG, s_shadowMapSaved.fog );
+	GL_RestoreCapability( GL_SCISSOR_TEST, s_shadowMapSaved.scissor );
+	GL_RestoreCapability( GL_STENCIL_TEST, s_shadowMapSaved.stencil );
+	GL_RestoreCapability( GL_POLYGON_OFFSET_FILL, s_shadowMapSaved.polygonOffset );
+	if( s_shadowMapSaved.cull )
+		GL_Cull( s_shadowMapSaved.cullFace );
+	else
+		GL_Cull( GL_NONE );
+
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( RI.projectionMatrix );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( RI.worldviewMatrix );
+	GL_SelectTexture( XASH_TEXTURE0 + s_shadowMapSaved.activeTMU );
+
+	s_shadowMapSaved.active = false;
+}
+
+
+GLuint GL_GetShadowMapTexture( void )
+{
+	return s_shadowMapTexture;
+}
+
+
+void GL_FreeShadowMap( void )
+{
+	if( s_shadowMapSaved.active )
+		GL_EndShadowMap();
+	if( s_shadowMapFBO )
+		pglDeleteFramebuffers( 1, &s_shadowMapFBO );
+	if( s_shadowMapTexture )
+		pglDeleteTextures( 1, &s_shadowMapTexture );
+	s_shadowMapFBO = 0;
+	s_shadowMapTexture = 0;
+	s_shadowMapSize = 0;
+}
 
 
 static qboolean GL_EnsureTemporalDepth( int width, int height )
