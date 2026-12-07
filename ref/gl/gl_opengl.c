@@ -1287,6 +1287,14 @@ static void GL_InitCommands( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_ripple_updatetime );
 	gEngfuncs.Cvar_RegisterVariable( &r_ripple_spawntime );
 	gEngfuncs.Cvar_RegisterVariable( &r_shadows );
+	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap );
+	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_size );
+	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_distance );
+	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_strength );
+	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_bias );
+	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_sun_x );
+	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_sun_y );
+	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_sun_z );
 	gEngfuncs.Cvar_RegisterVariable( &r_vbo );
 	gEngfuncs.Cvar_RegisterVariable( &r_vbo_dlightmode );
 	gEngfuncs.Cvar_RegisterVariable( &r_vbo_overbrightmode );
