@@ -3738,7 +3738,7 @@ void R_RenderWorldShadowMap( void )
 		r_shadowmap_sun_x.value,
 		r_shadowmap_sun_y.value,
 		r_shadowmap_sun_z.value );
-	if( VectorNormalize( lightDir ) <= 0.0001f )
+	if( VectorNormalizeLength( lightDir ) <= 0.0001f )
 		return;
 
 	vec3_t referenceUp = Vec3( 0.0f, 0.0f, 1.0f );
@@ -3747,7 +3747,7 @@ void R_RenderWorldShadowMap( void )
 
 	vec3_t right, up;
 	CrossProduct( lightDir, referenceUp, right );
-	if( VectorNormalize( right ) <= 0.0001f )
+	if( VectorNormalizeLength( right ) <= 0.0001f )
 		return;
 	CrossProduct( right, lightDir, up );
 	VectorNormalize( up );
