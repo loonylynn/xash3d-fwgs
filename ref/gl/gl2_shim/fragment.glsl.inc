@@ -36,7 +36,6 @@
 "#endif\n"
 "#if FEAT_SHADOW_MAP\n"
 "uniform sampler2D uShadowMap;\n"
-"uniform mat4 uShadowMatrix;\n"
 "uniform PREC float uShadowStrength;\n"
 "uniform PREC float uShadowBias;\n"
 "uniform PREC vec2 uShadowTexelSize;\n"
