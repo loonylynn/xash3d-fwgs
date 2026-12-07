@@ -129,6 +129,11 @@ static struct
 	GLfloat shadow_map_strength;
 	GLfloat shadow_map_bias;
 	GLfloat shadow_map_texel_size[2];
+	GLuint shadow_map_previous_binding_2d;
+	GLint shadow_map_previous_texture;
+	GLint shadow_map_previous_texture_index;
+	GLuint shadow_map_previous_target;
+	qboolean shadow_map_binding_saved;
 	gl2wrap_prog_t progs[MAX_PROGS];
 	gl2wrap_prog_t *cur_prog;
 	GLboolean uchanged;
@@ -1202,9 +1207,20 @@ qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float m
 
 		const int previousTMU = glState.activeTMU;
 		GL_SelectTexture( XASH_TEXTURE0 + 2 );
+		if( !gl2wrap.shadow_map_binding_saved )
+		{
+			GLint previousBinding = 0;
+			pglGetIntegerv( GL_TEXTURE_BINDING_2D, &previousBinding );
+			gl2wrap.shadow_map_previous_binding_2d = previousBinding;
+			gl2wrap.shadow_map_previous_texture = glState.currentTextures[2];
+			gl2wrap.shadow_map_previous_texture_index = glState.currentTexturesIndex[2];
+			gl2wrap.shadow_map_previous_target = glState.currentTextureTargets[2];
+			gl2wrap.shadow_map_binding_saved = true;
+		}
 		pglBindTexture( GL_TEXTURE_2D, texture );
-		glState.currentTextures[glState.activeTMU] = 0;
-		glState.currentTextureTargets[glState.activeTMU] = GL_TEXTURE_2D;
+		glState.currentTextures[2] = 0;
+		glState.currentTexturesIndex[2] = 0;
+		glState.currentTextureTargets[2] = GL_TEXTURE_2D;
 		GL_SelectTexture( XASH_TEXTURE0 + previousTMU );
 	}
 	else
@@ -1212,13 +1228,15 @@ qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float m
 		gl2wrap.shadow_map = false;
 		// Some legacy devices expose the shim but fewer than three texture units.
 		// In that case the feature was never enabled, so do not select unit 2.
-		if( glConfig.max_teximage_units >= 3 )
+		if( glConfig.max_teximage_units >= 3 && gl2wrap.shadow_map_binding_saved )
 		{
 			const int previousTMU = glState.activeTMU;
 			GL_SelectTexture( XASH_TEXTURE0 + 2 );
-			pglBindTexture( GL_TEXTURE_2D, 0 );
-			glState.currentTextures[glState.activeTMU] = 0;
-			glState.currentTextureTargets[glState.activeTMU] = GL_TEXTURE_2D;
+			pglBindTexture( GL_TEXTURE_2D, gl2wrap.shadow_map_previous_binding_2d );
+			glState.currentTextures[2] = gl2wrap.shadow_map_previous_texture;
+			glState.currentTexturesIndex[2] = gl2wrap.shadow_map_previous_texture_index;
+			glState.currentTextureTargets[2] = gl2wrap.shadow_map_previous_target;
+			gl2wrap.shadow_map_binding_saved = false;
 			GL_SelectTexture( XASH_TEXTURE0 + previousTMU );
 		}
 	}
