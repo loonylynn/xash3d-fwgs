@@ -3714,6 +3714,49 @@ was informed by ioquake3 Renderer2's GPL-2.0-or-later sun-shadow implementation;
 no ioquake3 source code is copied here.
 ================
 */
+static qboolean R_ShadowSurfaceInLightBounds(
+	const msurface_t *surf,
+	const vec3_t eye,
+	const vec3_t right,
+	const vec3_t up,
+	const vec3_t lightDir,
+	float radius )
+{
+	// Model bounds are conservative. If absent, keep the polygon rather than
+	// risking a missing caster.
+	if( !surf->info )
+		return true;
+
+	vec3_t center, half, delta;
+	VectorAverage( surf->info->mins, surf->info->maxs, center );
+	VectorSubtract( surf->info->maxs, center, half );
+	VectorSubtract( center, eye, delta );
+
+	const float x = DotProduct( delta, right );
+	const float y = DotProduct( delta, up );
+	const float z = DotProduct( delta, lightDir );
+	const float xRadius =
+		fabsf( right[0] ) * half[0] +
+		fabsf( right[1] ) * half[1] +
+		fabsf( right[2] ) * half[2];
+	const float yRadius =
+		fabsf( up[0] ) * half[0] +
+		fabsf( up[1] ) * half[1] +
+		fabsf( up[2] ) * half[2];
+	const float zRadius =
+		fabsf( lightDir[0] ) * half[0] +
+		fabsf( lightDir[1] ) * half[1] +
+		fabsf( lightDir[2] ) * half[2];
+
+	if( x + xRadius < -radius || x - xRadius > radius ||
+		y + yRadius < -radius || y - yRadius > radius ||
+		z + zRadius < 0.1f || z - zRadius > radius * 2.0f )
+		return false;
+
+	return true;
+}
+
+
 void R_RenderWorldShadowMap( void )
 {
 #if XASH_GL_STATIC
@@ -3800,7 +3843,8 @@ void R_RenderWorldShadowMap( void )
 	{
 		msurface_t *surf = &WORLDMODEL->surfaces[i];
 		if( !surf->polys ||
-			FBitSet( surf->flags, SURF_DRAWSKY | SURF_DRAWTURB | SURF_TRANSPARENT ))
+			FBitSet( surf->flags, SURF_DRAWSKY | SURF_DRAWTURB | SURF_TRANSPARENT ) ||
+			!R_ShadowSurfaceInLightBounds( surf, eye, right, up, lightDir, radius ))
 			continue;
 
 		for( glpoly2_t *poly = surf->polys; poly; poly = poly->next )
