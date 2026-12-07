@@ -37,7 +37,7 @@ Limitations:
 
 #define MAX_SHADERLEN 8192
 // increase this when adding more attributes
-#define MAX_PROGS 32
+#define MAX_PROGS 64
 // must be LESS GL2_MAX_VERTS
 #define MAX_BEGINEND_VERTS 8192
 
@@ -58,6 +58,7 @@ enum gl2wrap_flag_e
 	GL2_FLAG_NORMAL,                    // 64
 	GL2_FLAG_FILM_GRAIN,                // 128
 	GL2_FLAG_BLOOM,                     // 256
+	GL2_FLAG_SHADOW_MAP,			// 512
 	GL2_FLAG_MAX
 };
 
@@ -78,6 +79,11 @@ typedef struct
 	GLint uBloomThreshold;
 	GLint uBloomExtract;
 	GLint uBloomOffset;
+	GLint uShadowMap;
+	GLint uShadowMatrix;
+	GLint uShadowStrength;
+	GLint uShadowBias;
+	GLint uShadowTexelSize;
 	GLint ufog;
 	GLint ufogparams;
 	GLint uMVP;
@@ -118,6 +124,11 @@ static struct
 	GLfloat bloom_threshold;
 	GLfloat bloom_extract;
 	GLfloat bloom_offset[2];
+	qboolean shadow_map;
+	GLfloat shadow_map_matrix[16];
+	GLfloat shadow_map_strength;
+	GLfloat shadow_map_bias;
+	GLfloat shadow_map_texel_size[2];
 	gl2wrap_prog_t progs[MAX_PROGS];
 	gl2wrap_prog_t *cur_prog;
 	GLboolean uchanged;
@@ -177,6 +188,7 @@ static const char *gl2wrap_flag_name[GL2_FLAG_MAX] =
 	"ATTR_NORMAL",
 	"FEAT_FILM_GRAIN",
 	"FEAT_BLOOM",
+	"FEAT_SHADOW_MAP",
 };
 
 static const char *gl2wrap_attr_name[GL2_ATTR_MAX] =
@@ -396,6 +408,11 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	prog->uBloomThreshold = pglGetUniformLocationARB( glprog, "uBloomThreshold" );
 	prog->uBloomExtract = pglGetUniformLocationARB( glprog, "uBloomExtract" );
 	prog->uBloomOffset = pglGetUniformLocationARB( glprog, "uBloomOffset" );
+	prog->uShadowMap = pglGetUniformLocationARB( glprog, "uShadowMap" );
+	prog->uShadowMatrix = pglGetUniformLocationARB( glprog, "uShadowMatrix" );
+	prog->uShadowStrength = pglGetUniformLocationARB( glprog, "uShadowStrength" );
+	prog->uShadowBias = pglGetUniformLocationARB( glprog, "uShadowBias" );
+	prog->uShadowTexelSize = pglGetUniformLocationARB( glprog, "uShadowTexelSize" );
 	prog->ufog   = pglGetUniformLocationARB( glprog, "uFog" );
 	prog->ufogparams = pglGetUniformLocationARB( glprog, "uFogParams" );
 	prog->uMVP   = pglGetUniformLocationARB( glprog, "uMVP" );
@@ -431,6 +448,8 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 		pglUniform1iARB( prog->utex0, 0 );
 	if( FBitSet( prog->flags, BIT( GL2_ATTR_TEXCOORD1 )) && prog->utex1 >= 0 )
 		pglUniform1iARB( prog->utex1, 1 );
+	if( FBitSet( prog->flags, BIT( GL2_FLAG_SHADOW_MAP )) && prog->uShadowMap >= 0 )
+		pglUniform1iARB( prog->uShadowMap, 2 );
 	if( gl2wrap.cur_prog )
 		pglUseProgramObjectARB( gl2wrap.cur_prog->glprog );
 	prog->glprog = glprog;
@@ -499,6 +518,18 @@ static gl2wrap_prog_t *GL2_SetProg( const GLuint flags )
 			if( prog->uBloomOffset >= 0 )
 				pglUniform2fARB( prog->uBloomOffset, gl2wrap.bloom_offset[0], gl2wrap.bloom_offset[1] );
 		}
+		if( FBitSet( prog->flags, BIT( GL2_FLAG_SHADOW_MAP )))
+		{
+			if( prog->uShadowMatrix >= 0 )
+				pglUniformMatrix4fvARB( prog->uShadowMatrix, 1, false, gl2wrap.shadow_map_matrix );
+			if( prog->uShadowStrength >= 0 )
+				pglUniform1fARB( prog->uShadowStrength, gl2wrap.shadow_map_strength );
+			if( prog->uShadowBias >= 0 )
+				pglUniform1fARB( prog->uShadowBias, gl2wrap.shadow_map_bias );
+			if( prog->uShadowTexelSize >= 0 )
+				pglUniform2fARB( prog->uShadowTexelSize, gl2wrap.shadow_map_texel_size[0], gl2wrap.shadow_map_texel_size[1] );
+		}
+
 		GL2_UpdateMVP( prog );
 	}
 	else
@@ -908,6 +939,8 @@ static void APIENTRY GL2_Begin( GLenum prim )
 		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_FILM_GRAIN ));
 	if( gl2wrap.bloom )
 		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_BLOOM ));
+	if( gl2wrap.shadow_map )
+		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_SHADOW_MAP ));
 }
 
 /*
@@ -968,6 +1001,8 @@ static void GL2_FlushPrims( void )
 		SetBits( flags, BIT( GL2_FLAG_ALPHA_TEST ));
 	if( gl2wrap_state.fog )
 		SetBits( flags, BIT( GL2_FLAG_FOG ));
+	if( gl2wrap.shadow_map )
+		SetBits( flags, BIT( GL2_FLAG_SHADOW_MAP ));
 
 	// disable all vertex attrib pointers
 	if( !gl2wrap_config.vao_mandatory )
@@ -1135,6 +1170,55 @@ qboolean GL2_SetBloomEffect( qboolean enabled, float threshold, float extract, f
 	gl2wrap.bloom_offset[1] = offsetY;
 	return true;
 }
+
+
+/*
+================
+GL2_SetShadowMapEffect
+
+Temporarily enable depth-map sampling for the world receiver pass.
+The matrix is in OpenGL column-major order.
+================
+*/
+qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float matrix[16], float strength, float bias, int size )
+{
+	if( !gl2wrap_init )
+		return false;
+
+	GL2_FlushPrims();
+
+	if( enabled )
+	{
+		if( !texture || !matrix || glConfig.max_teximage_units < 3 ||
+			!GL2_GetProg( BIT( GL2_ATTR_POS ) | BIT( GL2_FLAG_SHADOW_MAP )))
+			return false;
+
+		gl2wrap.shadow_map = true;
+		memcpy( gl2wrap.shadow_map_matrix, matrix, sizeof( gl2wrap.shadow_map_matrix ));
+		gl2wrap.shadow_map_strength = bound( 0.0f, strength, 1.0f );
+		gl2wrap.shadow_map_bias = bound( 0.00001f, bias, 0.02f );
+		gl2wrap.shadow_map_texel_size[0] = gl2wrap.shadow_map_texel_size[1] =
+			1.0f / (float)Q_max( size, 1 );
+
+		GL_SelectTexture( XASH_TEXTURE0 + 2 );
+		pglBindTexture( GL_TEXTURE_2D, texture );
+		glState.currentTextures[glState.activeTMU] = 0;
+		glState.currentTextureTargets[glState.activeTMU] = GL_TEXTURE_2D;
+		GL_SelectTexture( XASH_TEXTURE0 );
+	}
+	else
+	{
+		gl2wrap.shadow_map = false;
+		GL_SelectTexture( XASH_TEXTURE0 + 2 );
+		pglBindTexture( GL_TEXTURE_2D, 0 );
+		glState.currentTextures[glState.activeTMU] = 0;
+		glState.currentTextureTargets[glState.activeTMU] = GL_TEXTURE_2D;
+		GL_SelectTexture( XASH_TEXTURE0 );
+	}
+
+	return true;
+}
+
 
 
 static void APIENTRY GL2_End( void )
