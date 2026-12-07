@@ -24,3 +24,4 @@ void GL2_ShimShutdown( void );
 void GL2_ShimEndFrame( void );
 void GL2_SetFogParamsEx( float maxDensity, int radial, int extended );
 qboolean GL2_SetFilmGrainEffect( qboolean enabled, float strength, float softness, float frame );
+qboolean GL2_SetBloomEffect( qboolean enabled, float threshold, float extract, float offsetX, float offsetY );

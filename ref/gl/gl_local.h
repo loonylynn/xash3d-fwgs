@@ -206,6 +206,10 @@ typedef struct
 	gl_rendertarget_t msaa;   // 3D passes when multisampling, resolved into scene
 	gl_rendertarget_t scene;  // 3D passes, sized by r_scene_scale
 	gl_rendertarget_t screen; // 2D pass, sized like the window
+	gl_rendertarget_t bloom[2]; // reduced-resolution bright-pass / blur ping-pong
+	int bloom_width;
+	int bloom_height;
+	qboolean bloom_failed;
 	gl_rendertarget_t film_grain_source; // copied scene for density-based grain
 	gl_rendertarget_t history; // previous composited frame
 	gl_rendertarget_t feedback_source; // current frame snapshot
@@ -379,6 +383,7 @@ qboolean GL_CaptureTemporalDepth( void );
 void GL_ApplyTemporalFeedback( void );
 void GL_ApplyClassicDOF( void );
 void GL_ApplyFilmGrain( void );
+void GL_ApplyBloom( void );
 qboolean GL_BeginTemporalViewModelMask( void );
 void GL_EndTemporalViewModelMask( qboolean active );
 void GL_BindWindowTarget( void );
@@ -392,6 +397,7 @@ static inline qboolean GL_CaptureTemporalDepth( void ) { return false; }
 static inline void GL_ApplyTemporalFeedback( void ) { }
 static inline void GL_ApplyClassicDOF( void ) { }
 static inline void GL_ApplyFilmGrain( void ) { }
+static inline void GL_ApplyBloom( void ) { }
 static inline qboolean GL_BeginTemporalViewModelMask( void ) { return false; }
 static inline void GL_EndTemporalViewModelMask( qboolean active ) { (void)active; }
 static inline void GL_BindWindowTarget( void ) { }
@@ -878,6 +884,11 @@ extern convar_t r_classic_dof_depth;
 extern convar_t r_film_grain;
 extern convar_t r_film_grain_strength;
 extern convar_t r_film_grain_softness;
+extern convar_t r_bloom;
+extern convar_t r_bloom_threshold;
+extern convar_t r_bloom_intensity;
+extern convar_t r_bloom_resolution;
+extern convar_t r_bloom_radius;
 
 //
 // engine shared convars

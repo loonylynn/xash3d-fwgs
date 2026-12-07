@@ -57,6 +57,7 @@ enum gl2wrap_flag_e
 	GL2_FLAG_FOG,                       // 32
 	GL2_FLAG_NORMAL,                    // 64
 	GL2_FLAG_FILM_GRAIN,                // 128
+	GL2_FLAG_BLOOM,                     // 256
 	GL2_FLAG_MAX
 };
 
@@ -74,6 +75,9 @@ typedef struct
 	GLint ufilmGrainStrength;
 	GLint ufilmGrainSoftness;
 	GLint ufilmGrainFrame;
+	GLint uBloomThreshold;
+	GLint uBloomExtract;
+	GLint uBloomOffset;
 	GLint ufog;
 	GLint ufogparams;
 	GLint uMVP;
@@ -110,6 +114,10 @@ static struct
 	GLfloat film_grain_strength;
 	GLfloat film_grain_softness;
 	GLfloat film_grain_frame;
+	qboolean bloom;
+	GLfloat bloom_threshold;
+	GLfloat bloom_extract;
+	GLfloat bloom_offset[2];
 	gl2wrap_prog_t progs[MAX_PROGS];
 	gl2wrap_prog_t *cur_prog;
 	GLboolean uchanged;
@@ -168,6 +176,7 @@ static const char *gl2wrap_flag_name[GL2_FLAG_MAX] =
 	"FEAT_FOG",
 	"ATTR_NORMAL",
 	"FEAT_FILM_GRAIN",
+	"FEAT_BLOOM",
 };
 
 static const char *gl2wrap_attr_name[GL2_ATTR_MAX] =
@@ -384,6 +393,9 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	prog->ufilmGrainStrength = pglGetUniformLocationARB( glprog, "uFilmGrainStrength" );
 	prog->ufilmGrainSoftness = pglGetUniformLocationARB( glprog, "uFilmGrainSoftness" );
 	prog->ufilmGrainFrame = pglGetUniformLocationARB( glprog, "uFilmGrainFrame" );
+	prog->uBloomThreshold = pglGetUniformLocationARB( glprog, "uBloomThreshold" );
+	prog->uBloomExtract = pglGetUniformLocationARB( glprog, "uBloomExtract" );
+	prog->uBloomOffset = pglGetUniformLocationARB( glprog, "uBloomOffset" );
 	prog->ufog   = pglGetUniformLocationARB( glprog, "uFog" );
 	prog->ufogparams = pglGetUniformLocationARB( glprog, "uFogParams" );
 	prog->uMVP   = pglGetUniformLocationARB( glprog, "uMVP" );
@@ -477,6 +489,15 @@ static gl2wrap_prog_t *GL2_SetProg( const GLuint flags )
 				pglUniform1fARB( prog->ufilmGrainSoftness, gl2wrap.film_grain_softness );
 			if( prog->ufilmGrainFrame >= 0 )
 				pglUniform1fARB( prog->ufilmGrainFrame, gl2wrap.film_grain_frame );
+		}
+		if( FBitSet( prog->flags, BIT( GL2_FLAG_BLOOM )))
+		{
+			if( prog->uBloomThreshold >= 0 )
+				pglUniform1fARB( prog->uBloomThreshold, gl2wrap.bloom_threshold );
+			if( prog->uBloomExtract >= 0 )
+				pglUniform1fARB( prog->uBloomExtract, gl2wrap.bloom_extract );
+			if( prog->uBloomOffset >= 0 )
+				pglUniform2fARB( prog->uBloomOffset, gl2wrap.bloom_offset[0], gl2wrap.bloom_offset[1] );
 		}
 		GL2_UpdateMVP( prog );
 	}
@@ -885,6 +906,8 @@ static void APIENTRY GL2_Begin( GLenum prim )
 	SetBits( gl2wrap.cur_flags, BIT( GL2_ATTR_POS ));
 	if( gl2wrap.film_grain )
 		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_FILM_GRAIN ));
+	if( gl2wrap.bloom )
+		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_BLOOM ));
 }
 
 /*
@@ -1091,6 +1114,25 @@ qboolean GL2_SetFilmGrainEffect( qboolean enabled, float strength, float softnes
 	gl2wrap.film_grain_strength = bound( 0.0f, strength, 1.0f );
 	gl2wrap.film_grain_softness = bound( 0.0f, softness, 1.0f );
 	gl2wrap.film_grain_frame = frame;
+	return true;
+}
+
+
+qboolean GL2_SetBloomEffect( qboolean enabled, float threshold, float extract, float offsetX, float offsetY )
+{
+	if( !gl2wrap_init )
+		return false;
+
+	GL2_FlushPrims();
+
+	if( enabled && !GL2_GetProg( BIT( GL2_ATTR_POS ) | BIT( GL2_ATTR_TEXCOORD0 ) | BIT( GL2_FLAG_BLOOM )))
+		return false;
+
+	gl2wrap.bloom = enabled;
+	gl2wrap.bloom_threshold = bound( 0.0f, threshold, 1.0f );
+	gl2wrap.bloom_extract = bound( 0.0f, extract, 1.0f );
+	gl2wrap.bloom_offset[0] = offsetX;
+	gl2wrap.bloom_offset[1] = offsetY;
 	return true;
 }
 

@@ -49,6 +49,11 @@ CVAR_DEFINE_AUTO( r_classic_dof_depth, "64900", FCVAR_GLCONFIG, "depth threshold
 CVAR_DEFINE_AUTO( r_film_grain, "1", FCVAR_GLCONFIG, "enable animated monochrome film grain" );
 CVAR_DEFINE_AUTO( r_film_grain_strength, "0.65", FCVAR_GLCONFIG, "film grain intensity (0 to 1)" );
 CVAR_DEFINE_AUTO( r_film_grain_softness, "0.20", FCVAR_GLCONFIG, "film grain softness (0 to 1)" );
+CVAR_DEFINE_AUTO( r_bloom, "1", FCVAR_GLCONFIG, "enable low-resolution bright-pixel bloom" );
+CVAR_DEFINE_AUTO( r_bloom_threshold, "0.80", FCVAR_GLCONFIG, "minimum scene brightness contributing to bloom (0 to 1)" );
+CVAR_DEFINE_AUTO( r_bloom_intensity, "1", FCVAR_GLCONFIG, "additive bloom intensity (0 to 1)" );
+CVAR_DEFINE_AUTO( r_bloom_resolution, "320", FCVAR_GLCONFIG, "bloom target height control; lower values are faster" );
+CVAR_DEFINE_AUTO( r_bloom_radius, "1.5", FCVAR_GLCONFIG, "bloom blur radius in reduced-resolution pixels" );
 
 
 gl_globals_t	tr;
@@ -1286,6 +1291,11 @@ static void GL_InitCommands( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_film_grain );
 	gEngfuncs.Cvar_RegisterVariable( &r_film_grain_strength );
 	gEngfuncs.Cvar_RegisterVariable( &r_film_grain_softness );
+	gEngfuncs.Cvar_RegisterVariable( &r_bloom );
+	gEngfuncs.Cvar_RegisterVariable( &r_bloom_threshold );
+	gEngfuncs.Cvar_RegisterVariable( &r_bloom_intensity );
+	gEngfuncs.Cvar_RegisterVariable( &r_bloom_resolution );
+	gEngfuncs.Cvar_RegisterVariable( &r_bloom_radius );
 
 	gEngfuncs.Cvar_RegisterVariable( &gl_extensions );
 	gEngfuncs.Cvar_RegisterVariable( &gl_3point );
