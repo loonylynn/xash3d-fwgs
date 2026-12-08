@@ -3922,10 +3922,6 @@ void R_RenderWorldShadowMap( void )
 =============
 R_DrawWorld
 =============
-*//*
-=============
-R_DrawWorld
-=============
 */
 void R_DrawWorld( void )
 {
