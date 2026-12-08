@@ -35,7 +35,7 @@ Limitations:
 #if !XASH_GL_STATIC
 #include "gl2_shim.h"
 
-#define MAX_SHADERLEN 8192
+#define MAX_SHADERLEN 16384
 // increase this when adding more attributes
 #define MAX_PROGS 64
 // must be LESS GL2_MAX_VERTS
