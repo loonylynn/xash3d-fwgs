@@ -3777,14 +3777,14 @@ void R_RenderWorldShadowMap( void )
 	if( firstSurface < 0 || endSurface <= firstSurface || endSurface > WORLDMODEL->numsurfaces )
 		return;
 
-	vec3_t lightDir = Vec3(
+	vec3_t lightDir = {
 		r_shadowmap_sun_x.value,
 		r_shadowmap_sun_y.value,
-		r_shadowmap_sun_z.value );
+		r_shadowmap_sun_z.value };
 	if( VectorNormalizeLength( lightDir ) <= 0.0001f )
 		return;
 
-	vec3_t referenceUp = Vec3( 0.0f, 0.0f, 1.0f );
+	vec3_t referenceUp = { 0.0f, 0.0f, 1.0f };
 	if( fabsf( lightDir[2] ) > 0.98f )
 		VectorSet( referenceUp, 0.0f, 1.0f, 0.0f );
 
