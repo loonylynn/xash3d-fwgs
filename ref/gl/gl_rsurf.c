@@ -3872,6 +3872,8 @@ void R_RenderWorldShadowMap( void )
 	GLint oldBlendSrc = GL_SRC_ALPHA;
 	GLint oldBlendDst = GL_ONE_MINUS_SRC_ALPHA;
 	GLboolean oldDepthWrite = GL_TRUE;
+	GLfloat oldColor[4];
+	pglGetFloatv( GL_CURRENT_COLOR, oldColor );
 	GLboolean oldBlend = pglIsEnabled( GL_BLEND );
 	GLboolean oldAlphaTest = pglIsEnabled( GL_ALPHA_TEST );
 	GLboolean oldFog = pglIsEnabled( GL_FOG );
@@ -3915,6 +3917,7 @@ void R_RenderWorldShadowMap( void )
 	if( oldFog ) pglEnable( GL_FOG ); else pglDisable( GL_FOG );
 	pglDepthMask( oldDepthWrite );
 	pglDepthFunc( oldDepthFunc );
+	pglColor4f( oldColor[0], oldColor[1], oldColor[2], oldColor[3] );
 #endif
 }
 

@@ -1320,6 +1320,8 @@ static GLboolean APIENTRY GL2_IsEnabled( GLenum e )
 {
 	if( e == GL_FOG )
 		return gl2wrap_state.fog;
+	if( e == GL_ALPHA_TEST )
+		return gl2wrap_state.alpha_test;
 	return rpglIsEnabled( e );
 }
 
@@ -1632,6 +1634,9 @@ static void APIENTRY GL2_GetFloatv( GLenum pname, GLfloat *params )
 		break;
 	case GL_FOG_COLOR:
 		Vector4Copy( gl2wrap.fog, params );
+		break;
+	case GL_CURRENT_COLOR:
+		Vector4Copy( gl2wrap.color, params );
 		break;
 	default:
 		rpglGetFloatv( pname, params );

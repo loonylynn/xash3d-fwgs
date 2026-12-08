@@ -360,6 +360,7 @@ typedef float GLmatrix[16];
 #define GL_FOG_START			0x0B63
 #define GL_FOG_END				0x0B64
 #define GL_FOG_MODE				0x0B65
+#define GL_CURRENT_COLOR			0x0B00
 #define GL_FOG_COLOR			0x0B66
 #define GL_EXP				0x0800
 #define GL_EXP2				0x0801
