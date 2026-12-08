@@ -303,7 +303,7 @@ static qboolean GL_EnsureShadowMap( int size )
 
 	if( status != GL_FRAMEBUFFER_COMPLETE )
 	{
-		gEngfuncs.Con_Printf( S_WARN "Directional shadow map: depth framebuffer incomplete (0x%x)\\n", status );
+		gEngfuncs.Con_Printf( S_WARN "Directional shadow map: depth framebuffer incomplete (0x%x)\n", status );
 		if( s_shadowMapFBO )
 			pglDeleteFramebuffers( 1, &s_shadowMapFBO );
 		if( s_shadowMapTexture )
