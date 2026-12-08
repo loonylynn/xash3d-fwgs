@@ -49,9 +49,6 @@ typedef struct
 	GLint readBuffer;
 	GLint depthFunc;
 	GLint cullFace;
-	GLint matrixMode;
-	GLfloat projectionMatrix[16];
-	GLfloat modelviewMatrix[16];
 	GLint activeTMU;
 	GLboolean depthWrite;
 	GLboolean colorWrite[4];
@@ -332,12 +329,6 @@ qboolean GL_BeginShadowMap( int size )
 	pglGetIntegerv( GL_READ_BUFFER, &s_shadowMapSaved.readBuffer );
 	pglGetIntegerv( GL_DEPTH_FUNC, &s_shadowMapSaved.depthFunc );
 	pglGetIntegerv( GL_CULL_FACE_MODE, &s_shadowMapSaved.cullFace );
-	pglGetIntegerv( GL_MATRIX_MODE, &s_shadowMapSaved.matrixMode );
-	pglMatrixMode( GL_PROJECTION );
-	pglGetFloatv( GL_PROJECTION_MATRIX, s_shadowMapSaved.projectionMatrix );
-	pglMatrixMode( GL_MODELVIEW );
-	pglGetFloatv( GL_MODELVIEW_MATRIX, s_shadowMapSaved.modelviewMatrix );
-	pglMatrixMode( s_shadowMapSaved.matrixMode );
 	s_shadowMapSaved.activeTMU = glState.activeTMU;
 	pglGetBooleanv( GL_DEPTH_WRITEMASK, &s_shadowMapSaved.depthWrite );
 	pglGetBooleanv( GL_COLOR_WRITEMASK, s_shadowMapSaved.colorWrite );
@@ -403,10 +394,9 @@ void GL_EndShadowMap( void )
 		GL_Cull( GL_NONE );
 
 	pglMatrixMode( GL_PROJECTION );
-	pglLoadMatrixf( s_shadowMapSaved.projectionMatrix );
+	GL_LoadMatrix( RI.projectionMatrix );
 	pglMatrixMode( GL_MODELVIEW );
-	pglLoadMatrixf( s_shadowMapSaved.modelviewMatrix );
-	pglMatrixMode( s_shadowMapSaved.matrixMode );
+	GL_LoadMatrix( RI.worldviewMatrix );
 	GL_SelectTexture( XASH_TEXTURE0 + s_shadowMapSaved.activeTMU );
 
 	s_shadowMapSaved.active = false;
