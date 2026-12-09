@@ -890,6 +890,7 @@ extern convar_t r_shadowmap_size;
 extern convar_t r_shadowmap_distance;
 extern convar_t r_shadowmap_strength;
 extern convar_t r_shadowmap_bias;
+extern convar_t r_shadowmap_softness;
 extern convar_t r_shadowmap_sun_x;
 extern convar_t r_shadowmap_sun_y;
 extern convar_t r_shadowmap_sun_z;
