@@ -31,6 +31,7 @@ CVAR_DEFINE_AUTO( r_shadowmap_size, "1024", FCVAR_GLCONFIG, "directional shadow-
 CVAR_DEFINE_AUTO( r_shadowmap_distance, "1536", FCVAR_GLCONFIG, "directional shadow-map radius around the view (world units)" );
 CVAR_DEFINE_AUTO( r_shadowmap_strength, "0.55", FCVAR_GLCONFIG, "shadow darkness (0 to 1)" );
 CVAR_DEFINE_AUTO( r_shadowmap_bias, "0.0012", FCVAR_GLCONFIG, "shadow depth comparison bias" );
+CVAR_DEFINE_AUTO( r_shadowmap_softness, "1.5", FCVAR_GLCONFIG, "shadow filter radius multiplier (1 = original 5x5 PCF radius)" );
 CVAR_DEFINE_AUTO( r_shadowmap_sun_x, "0.35", FCVAR_GLCONFIG, "sun ray direction X component" );
 CVAR_DEFINE_AUTO( r_shadowmap_sun_y, "0.25", FCVAR_GLCONFIG, "sun ray direction Y component" );
 CVAR_DEFINE_AUTO( r_shadowmap_sun_z, "-1.0", FCVAR_GLCONFIG, "sun ray direction Z component" );
@@ -1292,6 +1293,7 @@ static void GL_InitCommands( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_distance );
 	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_strength );
 	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_bias );
+	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_softness );
 	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_sun_x );
 	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_sun_y );
 	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_sun_z );
