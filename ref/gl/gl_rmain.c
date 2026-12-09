@@ -138,26 +138,12 @@ static qboolean R_ShadowEntityInLightBounds( const cl_entity_t *ent )
 
 /*
 ==========================
-R_IsExplicitShadowCaster
-
-The server sets EF_SHADOWCASTER in the replicated effects field for NPCs.
-Caster eligibility is explicit; it is not inferred from movement type.
-==========================
-*/
-static qboolean R_IsExplicitShadowCaster( const cl_entity_t *ent )
-{
-	return ent && ent->model && ent->model->type == mod_studio &&
-		FBitSet( ent->curstate.effects, EF_SHADOWCASTER );
-}
-
-/*
-==========================
 R_DrawOneEntityShadowCaster
 ==========================
 */
 static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited, const cl_entity_t *viewEnt )
 {
-	if( !R_IsExplicitShadowCaster( ent ) || ent == CL_GetEntityByIndex( 0 ))
+	if( !ent || !ent->model || ent == CL_GetEntityByIndex( 0 ))
 		return;
 
 	if( ent->index > 0 && ent->index <= MAX_EDICTS )
@@ -169,7 +155,17 @@ static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited, const 
 
 	if( ent == viewEnt && !ENGINE_GET_PARM( PARM_THIRDPERSON ))
 		return;
-	if( FBitSet( ent->curstate.effects, EF_NODRAW | EF_NOSHADOW ) || !R_OpaqueEntity( ent ))
+	if( FBitSet( ent->curstate.effects, EF_NODRAW | EF_NOSHADOW ) ||
+		ent->curstate.movetype == MOVETYPE_FOLLOW || !R_OpaqueEntity( ent ))
+		return;
+
+	if( ent->model->type == mod_brush &&
+		FBitSet( ent->model->flags, MODEL_TRANSPARENT | MODEL_LIQUID ))
+		return;
+
+	if( ent->model->type != mod_brush &&
+		ent->model->type != mod_alias &&
+		ent->model->type != mod_studio )
 		return;
 
 	if( !R_ShadowEntityInLightBounds( ent ))
@@ -178,7 +174,13 @@ static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited, const 
 	RI.currententity = ent;
 	RI.currentmodel = ent->model;
 
-	R_DrawStudioModelShadow( ent );
+	switch( ent->model->type )
+	{
+	case mod_brush: R_DrawBrushModelShadow( ent ); break;
+	case mod_alias: R_DrawAliasModelShadow( ent ); break;
+	case mod_studio: R_DrawStudioModelShadow( ent ); break;
+	default: break;
+	}
 }
 
 /*
