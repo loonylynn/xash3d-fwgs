@@ -3784,7 +3784,7 @@ static void R_DrawWorldTopView( mnode_t *node, uint clipflags )
 ================
 R_RenderWorldShadowMap
 
-Build a camera-centered directional depth map from visible opaque model entities,
+Build a camera-centered directional depth map from eligible NPC Studio models,
 then apply it once as a multiplicative overlay to the visible world receivers.
 
 This is an independent Xash implementation. Its depth-pass/PCF architecture
@@ -3867,7 +3867,7 @@ void R_RenderWorldShadowMap( void )
 	if( !GL_BeginShadowMap( size ))
 		return;
 
-	// Only opaque model entities cast. Static BSP surfaces remain receivers
+	// Only eligible NPC Studio models cast. Static BSP surfaces remain receivers
 	// but are intentionally absent from the depth pass.
 	R_DrawEntityShadowCasters( lightView, lightProjection, eye, radius );
 
