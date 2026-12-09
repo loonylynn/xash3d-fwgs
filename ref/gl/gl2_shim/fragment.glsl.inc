@@ -39,6 +39,7 @@
 "uniform PREC float uShadowStrength;\n"
 "uniform PREC float uShadowBias;\n"
 "uniform PREC vec2 uShadowTexelSize;\n"
+"uniform PREC float uShadowFilterRadius;\n"
 "in PREC vec4 vShadowCoord;\n"
 "#endif\n"
 
@@ -187,7 +188,8 @@
 "    vec2 uv = projected.xy * 0.5 + 0.5;\n"
 "    float receiverDepth = projected.z * 0.5 + 0.5;\n"
 "    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || receiverDepth < 0.0 || receiverDepth > 1.0) return 1.0;\n"
-"    // 5x5 Gaussian-weighted PCF softens the edge without filtering raw depth.\n"
+"    // 5x5 Gaussian-weighted PCF softens the edge without filtering raw depth.
+"    // The radius scales the tap spacing without adding depth samples.\n"
 "    // Clamp taps to texel centers so the kernel cannot wrap at the map border.\n"
 "    float visibility = 0.0;\n"
 "    for (int y = -2; y <= 2; ++y)\n"
@@ -198,7 +200,7 @@
 "            float weightX = (x == 0) ? 6.0 : ((x == -1 || x == 1) ? 4.0 : 1.0);\n"
 "            float weight = weightX * weightY;\n"
 "            vec2 sampleUV = clamp(\n"
-"                uv + vec2(float(x), float(y)) * uShadowTexelSize,\n"
+"                uv + vec2(float(x), float(y)) * (uShadowTexelSize * uShadowFilterRadius),\n"
 "                uShadowTexelSize * 0.5,\n"
 "                vec2(1.0) - uShadowTexelSize * 0.5);\n"
 "            float storedDepth = texture(uShadowMap, sampleUV).r;\n"
