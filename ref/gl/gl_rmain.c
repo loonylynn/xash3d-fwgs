@@ -138,26 +138,16 @@ static qboolean R_ShadowEntityInLightBounds( const cl_entity_t *ent )
 
 /*
 ==========================
-R_IsNPCShadowCaster
+R_IsExplicitShadowCaster
 
-GoldSrc does not transmit a universal FL_MONSTER flag to the renderer.
-Use the model and movement types assigned to monster-style actors instead.
+The server sets EF_SHADOWCASTER in the replicated effects field for NPCs.
+Caster eligibility is explicit; it is not inferred from movement type.
 ==========================
 */
-static qboolean R_IsNPCShadowCaster( const cl_entity_t *ent )
+static qboolean R_IsExplicitShadowCaster( const cl_entity_t *ent )
 {
-	if( !ent || !ent->model || ent->player || ent->model->type != mod_studio )
-		return false;
-
-	switch( ent->curstate.movetype )
-	{
-	case MOVETYPE_STEP:
-	case MOVETYPE_FLY:
-	case MOVETYPE_FLYMISSILE:
-		return true;
-	default:
-		return false;
-	}
+	return ent && ent->model && ent->model->type == mod_studio &&
+		FBitSet( ent->curstate.effects, EF_SHADOWCASTER );
 }
 
 /*
@@ -167,7 +157,7 @@ R_DrawOneEntityShadowCaster
 */
 static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited, const cl_entity_t *viewEnt )
 {
-	if( !R_IsNPCShadowCaster( ent ) || ent == CL_GetEntityByIndex( 0 ))
+	if( !R_IsExplicitShadowCaster( ent ) || ent == CL_GetEntityByIndex( 0 ))
 		return;
 
 	if( ent->index > 0 && ent->index <= MAX_EDICTS )
@@ -179,8 +169,7 @@ static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited, const 
 
 	if( ent == viewEnt && !ENGINE_GET_PARM( PARM_THIRDPERSON ))
 		return;
-	if( FBitSet( ent->curstate.effects, EF_NODRAW | EF_NOSHADOW ) ||
-		ent->curstate.movetype == MOVETYPE_FOLLOW || !R_OpaqueEntity( ent ))
+	if( FBitSet( ent->curstate.effects, EF_NODRAW | EF_NOSHADOW ) || !R_OpaqueEntity( ent ))
 		return;
 
 	if( !R_ShadowEntityInLightBounds( ent ))
