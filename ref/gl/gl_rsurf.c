@@ -3802,7 +3802,7 @@ void R_RenderWorldShadowMap( void )
 		!FBitSet( RI.rvp.flags, RF_DRAW_WORLD ) ||
 		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_DRAW_OVERVIEW | RF_ONLY_CLIENTDRAW ) )
 		return;
-	if( !GL2_SetShadowMapEffect( false, 0, NULL, 0.0f, 0.0f, 0 ))
+	if( !GL2_SetShadowMapEffect( false, 0, NULL, 0.0f, 0.0f, 0.0f, 0 ))
 		return;
 
 	const int size = bound( 128, Q_rint( r_shadowmap_size.value ), 4096 );
@@ -3877,7 +3877,8 @@ void R_RenderWorldShadowMap( void )
 	Matrix4x4_ToArrayFloatGL( lightViewProjection, shadowMatrix );
 	if( !GL2_SetShadowMapEffect(
 		true, GL_GetShadowMapTexture(), shadowMatrix,
-		r_shadowmap_strength.value, r_shadowmap_bias.value, size ))
+		r_shadowmap_strength.value, r_shadowmap_bias.value,
+		r_shadowmap_softness.value, size ))
 		return;
 
 	GLint oldDepthFunc = GL_LEQUAL;
