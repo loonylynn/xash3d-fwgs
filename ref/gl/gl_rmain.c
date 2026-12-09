@@ -239,12 +239,6 @@ void R_DrawEntityShadowCasters( const matrix4x4 lightView, const matrix4x4 light
 	tr.modelviewIdentity = true;
 	tr.fFlipViewModel = false;
 	tr.blend = 1.0f;
-	VectorCopy( lightEye, tr.modelorg );
-
-	// Static BSP geometry must be in the depth map so walls can occlude
-	// entity shadows. Use the existing light-space frustum for surface culling.
-	R_DrawWorldShadowCasters();
-
 	byte visited[MAX_EDICTS + 1] = { 0 };
 	if( tr.entities )
 		for( uint i = 1; i < tr.max_entities; ++i )
