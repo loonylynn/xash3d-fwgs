@@ -141,9 +141,20 @@ static qboolean R_ShadowEntityInLightBounds( const cl_entity_t *ent )
 R_DrawOneEntityShadowCaster
 ==========================
 */
+static qboolean R_IsExplicitStudioShadowCaster( const cl_entity_t *ent )
+{
+	return ent && !ent->player && ent->model && ent->model->type == mod_studio &&
+		FBitSet( ent->curstate.effects, EF_SHADOWCASTER );
+}
+
+/*
+==========================
+R_DrawOneEntityShadowCaster
+==========================
+*/
 static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited, const cl_entity_t *viewEnt )
 {
-	if( !ent || !ent->model || ent == CL_GetEntityByIndex( 0 ))
+	if( !R_IsExplicitStudioShadowCaster( ent ) || ent == CL_GetEntityByIndex( 0 ))
 		return;
 
 	if( ent->index > 0 && ent->index <= MAX_EDICTS )
@@ -159,28 +170,12 @@ static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited, const 
 		ent->curstate.movetype == MOVETYPE_FOLLOW || !R_OpaqueEntity( ent ))
 		return;
 
-	if( ent->model->type == mod_brush &&
-		FBitSet( ent->model->flags, MODEL_TRANSPARENT | MODEL_LIQUID ))
-		return;
-
-	if( ent->model->type != mod_brush &&
-		ent->model->type != mod_alias &&
-		ent->model->type != mod_studio )
-		return;
-
 	if( !R_ShadowEntityInLightBounds( ent ))
 		return;
 
 	RI.currententity = ent;
 	RI.currentmodel = ent->model;
-
-	switch( ent->model->type )
-	{
-	case mod_brush: R_DrawBrushModelShadow( ent ); break;
-	case mod_alias: R_DrawAliasModelShadow( ent ); break;
-	case mod_studio: R_DrawStudioModelShadow( ent ); break;
-	default: break;
-	}
+	R_DrawStudioModelShadow( ent );
 }
 
 /*
