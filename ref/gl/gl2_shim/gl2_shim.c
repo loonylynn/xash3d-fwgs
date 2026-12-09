@@ -84,6 +84,7 @@ typedef struct
 	GLint uShadowStrength;
 	GLint uShadowBias;
 	GLint uShadowTexelSize;
+	GLint uShadowFilterRadius;
 	GLint ufog;
 	GLint ufogparams;
 	GLint uMVP;
@@ -128,6 +129,7 @@ static struct
 	GLfloat shadow_map_matrix[16];
 	GLfloat shadow_map_strength;
 	GLfloat shadow_map_bias;
+	GLfloat shadow_map_filter_radius;
 	GLfloat shadow_map_texel_size[2];
 	GLuint shadow_map_previous_binding_2d;
 	GLint shadow_map_previous_texture;
@@ -418,6 +420,7 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	prog->uShadowStrength = pglGetUniformLocationARB( glprog, "uShadowStrength" );
 	prog->uShadowBias = pglGetUniformLocationARB( glprog, "uShadowBias" );
 	prog->uShadowTexelSize = pglGetUniformLocationARB( glprog, "uShadowTexelSize" );
+	prog->uShadowFilterRadius = pglGetUniformLocationARB( glprog, "uShadowFilterRadius" );
 	prog->ufog   = pglGetUniformLocationARB( glprog, "uFog" );
 	prog->ufogparams = pglGetUniformLocationARB( glprog, "uFogParams" );
 	prog->uMVP   = pglGetUniformLocationARB( glprog, "uMVP" );
@@ -533,6 +536,8 @@ static gl2wrap_prog_t *GL2_SetProg( const GLuint flags )
 				pglUniform1fARB( prog->uShadowBias, gl2wrap.shadow_map_bias );
 			if( prog->uShadowTexelSize >= 0 )
 				pglUniform2fARB( prog->uShadowTexelSize, gl2wrap.shadow_map_texel_size[0], gl2wrap.shadow_map_texel_size[1] );
+			if( prog->uShadowFilterRadius >= 0 )
+				pglUniform1fARB( prog->uShadowFilterRadius, gl2wrap.shadow_map_filter_radius );
 		}
 
 		GL2_UpdateMVP( prog );
@@ -1185,7 +1190,7 @@ Temporarily enable depth-map sampling for the world receiver pass.
 The matrix is in OpenGL column-major order.
 ================
 */
-qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float matrix[16], float strength, float bias, int size )
+qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float matrix[16], float strength, float bias, float filterRadius, int size )
 {
 	if( !gl2wrap_init )
 		return false;
@@ -1202,6 +1207,7 @@ qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float m
 		memcpy( gl2wrap.shadow_map_matrix, matrix, sizeof( gl2wrap.shadow_map_matrix ));
 		gl2wrap.shadow_map_strength = bound( 0.0f, strength, 1.0f );
 		gl2wrap.shadow_map_bias = bound( 0.00001f, bias, 0.02f );
+		gl2wrap.shadow_map_filter_radius = bound( 0.0f, filterRadius, 4.0f );
 		gl2wrap.shadow_map_texel_size[0] = gl2wrap.shadow_map_texel_size[1] =
 			1.0f / (float)Q_max( size, 1 );
 
