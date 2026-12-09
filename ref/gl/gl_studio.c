@@ -7002,6 +7002,45 @@ void R_DrawStudioModel( cl_entity_t *e )
 }
 
 /*
+==========================
+R_DrawStudioModelShadow
+
+Build the animated studio pose without dispatching events or leaving
+renderer-side animation changes behind.
+==========================
+*/
+void R_DrawStudioModelShadow( cl_entity_t *e )
+{
+	if( !e || FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP ) ||
+		e->curstate.movetype == MOVETYPE_FOLLOW )
+		return;
+
+	cl_entity_t savedEntity = *e;
+	player_info_t savedPlayerInfo;
+	player_info_t *playerInfo = NULL;
+	int playerIndex = -1;
+
+	if( e->curstate.renderfx == kRenderFxDeadPlayer )
+		playerIndex = e->curstate.renderamt - 1;
+	else if( e->player )
+		playerIndex = e->curstate.number - 1;
+
+	if( playerIndex >= 0 && playerIndex < gp_cl->maxclients )
+	{
+		playerInfo = pfnPlayerInfo( playerIndex );
+		if( playerInfo )
+			savedPlayerInfo = *playerInfo;
+	}
+
+	R_StudioSetupTimings();
+	R_StudioDrawModelInternal( e, STUDIO_RENDER );
+
+	if( playerInfo )
+		*playerInfo = savedPlayerInfo;
+	*e = savedEntity;
+}
+
+/*
 =================
 R_RunViewmodelEvents
 =================

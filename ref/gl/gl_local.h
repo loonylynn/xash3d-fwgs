@@ -480,6 +480,7 @@ void R_DrawWorld( void );
 void R_RenderWorldShadowMap( void );
 void R_DrawWaterSurfaces( void );
 void R_DrawBrushModel( cl_entity_t *e );
+void R_DrawEntityShadowCasters( const matrix4x4 lightView, const matrix4x4 lightProjection, const vec3_t lightEye );
 void GL_SubdivideSurface( model_t *mod, msurface_t *fa );
 void GL_SetupFogColorForSurfaces( void );
 void R_DrawAlphaTextureChains( void );
@@ -516,6 +517,7 @@ void R_StudioLerpMovement( cl_entity_t *e, double time, vec3_t origin, vec3_t an
 struct mstudiotex_s *R_StudioGetTexture( cl_entity_t *e );
 int R_GetEntityRenderMode( cl_entity_t *ent );
 void R_DrawStudioModel( cl_entity_t *e );
+void R_DrawStudioModelShadow( cl_entity_t *e );
 qboolean R_StudioHasClientRagdollPose( const cl_entity_t *entity );
 player_info_t *pfnPlayerInfo( int index );
 float R_StudioEstimateFrame( cl_entity_t *e, mstudioseqdesc_t *pseqdesc, double time );

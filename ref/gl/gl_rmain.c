@@ -77,6 +77,89 @@ qboolean R_OpaqueEntity( cl_entity_t *ent )
 }
 
 /*
+==========================
+R_DrawEntityShadowCasters
+
+Render only visible, opaque model entities into the directional shadow
+depth map. Static BSP world geometry is deliberately not a caster.
+==========================
+*/
+void R_DrawEntityShadowCasters( const matrix4x4 lightView, const matrix4x4 lightProjection, const vec3_t lightEye )
+{
+	if( !tr.draw_list || !tr.draw_list->num_solid_entities )
+		return;
+
+	const ref_instance_t savedRI = RI;
+	vec3_t savedModelorg;
+	VectorCopy( tr.modelorg, savedModelorg );
+	const qboolean savedModelviewIdentity = tr.modelviewIdentity;
+	const qboolean savedFlipViewModel = tr.fFlipViewModel;
+	const float savedBlend = tr.blend;
+
+	// Reuse the normal entity model renderers with the light camera.
+	// Studio bones are generated in world space; brush and alias renderers
+	// apply their entity transforms on top of this world-view matrix.
+	Matrix4x4_Copy( RI.worldviewMatrix, lightView );
+	Matrix4x4_Copy( RI.modelviewMatrix, lightView );
+	Matrix4x4_Copy( RI.projectionMatrix, lightProjection );
+	Matrix4x4_Concat( RI.worldviewProjectionMatrix, lightProjection, lightView );
+	VectorCopy( lightEye, RI.rvp.vieworigin );
+	VectorCopy( lightEye, RI.cullorigin );
+
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( lightProjection );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( lightView );
+
+	tr.modelviewIdentity = true;
+	tr.fFlipViewModel = false;
+	tr.blend = 1.0f;
+
+	for( uint i = 0; i < tr.draw_list->num_solid_entities; ++i )
+	{
+		cl_entity_t *ent = tr.draw_list->solid_entities[i];
+		if( !ent || !ent->model || ent == tr.viewent ||
+			FBitSet( ent->curstate.effects, EF_NODRAW | EF_NOSHADOW ) ||
+			!R_OpaqueEntity( ent ))
+			continue;
+
+		if( ent->model->type == mod_brush &&
+			FBitSet( ent->model->flags, MODEL_TRANSPARENT | MODEL_LIQUID ))
+			continue;
+
+		RI.currententity = ent;
+		RI.currentmodel = ent->model;
+
+		switch( ent->model->type )
+		{
+		case mod_brush:
+			R_DrawBrushModel( ent );
+			break;
+		case mod_alias:
+			R_DrawAliasModel( ent );
+			break;
+		case mod_studio:
+			R_DrawStudioModelShadow( ent );
+			break;
+		default:
+			// Sprites and non-model renderables do not cast shadow-map depth.
+			break;
+		}
+	}
+
+	// Entity renderers may bind multiple texture units. Clean them before
+	// returning to the world receiver pass.
+	GL_CleanUpTextureUnits( 0 );
+	GL_SelectTexture( XASH_TEXTURE0 );
+
+	RI = savedRI;
+	VectorCopy( savedModelorg, tr.modelorg );
+	tr.modelviewIdentity = savedModelviewIdentity;
+	tr.fFlipViewModel = savedFlipViewModel;
+	tr.blend = savedBlend;
+}
+
+/*
 ===============
 R_TransEntityCompare
 
