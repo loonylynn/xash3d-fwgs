@@ -138,12 +138,36 @@ static qboolean R_ShadowEntityInLightBounds( const cl_entity_t *ent )
 
 /*
 ==========================
+R_IsNPCShadowCaster
+
+GoldSrc does not transmit a universal FL_MONSTER flag to the renderer.
+Use the model and movement types assigned to monster-style actors instead.
+==========================
+*/
+static qboolean R_IsNPCShadowCaster( const cl_entity_t *ent )
+{
+	if( !ent || !ent->model || ent->player || ent->model->type != mod_studio )
+		return false;
+
+	switch( ent->curstate.movetype )
+	{
+	case MOVETYPE_STEP:
+	case MOVETYPE_FLY:
+	case MOVETYPE_FLYMISSILE:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/*
+==========================
 R_DrawOneEntityShadowCaster
 ==========================
 */
 static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited, const cl_entity_t *viewEnt )
 {
-	if( !ent || !ent->model || ent == CL_GetEntityByIndex( 0 ))
+	if( !R_IsNPCShadowCaster( ent ) || ent == CL_GetEntityByIndex( 0 ))
 		return;
 
 	if( ent->index > 0 && ent->index <= MAX_EDICTS )
@@ -163,10 +187,6 @@ static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited, const 
 		FBitSet( ent->model->flags, MODEL_TRANSPARENT | MODEL_LIQUID ))
 		return;
 
-	if( ent->model->type != mod_brush &&
-		ent->model->type != mod_alias &&
-		ent->model->type != mod_studio )
-		return;
 
 	if( !R_ShadowEntityInLightBounds( ent ))
 		return;
@@ -174,13 +194,7 @@ static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited, const 
 	RI.currententity = ent;
 	RI.currentmodel = ent->model;
 
-	switch( ent->model->type )
-	{
-	case mod_brush: R_DrawBrushModelShadow( ent ); break;
-	case mod_alias: R_DrawAliasModelShadow( ent ); break;
-	case mod_studio: R_DrawStudioModelShadow( ent ); break;
-	default: break;
-	}
+	R_DrawStudioModelShadow( ent );
 }
 
 /*
