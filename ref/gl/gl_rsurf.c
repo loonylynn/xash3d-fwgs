@@ -3923,7 +3923,7 @@ void R_RenderWorldShadowMap( void )
 		}
 	}
 
-	GL2_SetShadowMapEffect( false, 0, NULL, 0.0f, 0.0f, size );
+	GL2_SetShadowMapEffect( false, 0, NULL, 0.0f, 0.0f, 0.0f, size );
 	pglBlendFunc( oldBlendSrc, oldBlendDst );
 	if( oldBlend ) pglEnable( GL_BLEND ); else pglDisable( GL_BLEND );
 	if( oldAlphaTest ) pglEnable( GL_ALPHA_TEST ); else pglDisable( GL_ALPHA_TEST );
