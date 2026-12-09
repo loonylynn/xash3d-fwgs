@@ -78,15 +78,122 @@ qboolean R_OpaqueEntity( cl_entity_t *ent )
 
 /*
 ==========================
-R_DrawEntityShadowCasters
-
-Render only visible, opaque model entities into the directional shadow
-depth map. Static BSP world geometry is deliberately not a caster.
+R_ShadowEntityRadius
 ==========================
 */
-void R_DrawEntityShadowCasters( const matrix4x4 lightView, const matrix4x4 lightProjection, const vec3_t lightEye )
+static float R_ShadowEntityRadius( const model_t *model )
 {
-	if( !tr.draw_list || !tr.draw_list->num_solid_entities )
+	if( !model )
+		return 1.0f;
+
+	float radius = model->radius;
+	if( radius > 0.0f && radius < 1048576.0f )
+		return Q_max( radius, 1.0f );
+
+	for( int i = 0; i < 8; ++i )
+	{
+		vec3_t corner;
+		corner[0] = ( i & 1 ) ? model->maxs[0] : model->mins[0];
+		corner[1] = ( i & 2 ) ? model->maxs[1] : model->mins[1];
+		corner[2] = ( i & 4 ) ? model->maxs[2] : model->mins[2];
+		radius = Q_max( radius, VectorLength( corner ));
+	}
+	return Q_max( radius, 1.0f );
+}
+
+/*
+==========================
+R_ShadowEntityInLightBounds
+==========================
+*/
+static qboolean R_ShadowEntityInLightBounds( const cl_entity_t *ent )
+{
+	if( !ent || !ent->model )
+		return false;
+
+	const model_t *model = ent->model;
+	const float scale = model->type != mod_brush && ent->curstate.scale > 0.0f ?
+		ent->curstate.scale : 1.0f;
+	vec3_t mins, maxs;
+
+	if( model->type == mod_studio || !VectorIsNull( ent->angles ))
+	{
+		const float radius = R_ShadowEntityRadius( model ) * scale;
+		for( int axis = 0; axis < 3; ++axis )
+		{
+			mins[axis] = ent->origin[axis] - radius;
+			maxs[axis] = ent->origin[axis] + radius;
+		}
+	}
+	else
+	{
+		for( int axis = 0; axis < 3; ++axis )
+		{
+			mins[axis] = ent->origin[axis] + model->mins[axis] * scale;
+			maxs[axis] = ent->origin[axis] + model->maxs[axis] * scale;
+		}
+	}
+	return !R_CullBox( mins, maxs );
+}
+
+/*
+==========================
+R_DrawOneEntityShadowCaster
+==========================
+*/
+static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited )
+{
+	if( !ent || !ent->model || ent == CL_GetEntityByIndex( 0 ))
+		return;
+
+	if( ent->index > 0 && ent->index <= MAX_EDICTS )
+	{
+		if( visited[ent->index] )
+			return;
+		visited[ent->index] = 1;
+	}
+
+	if( ent == tr.viewent && !ENGINE_GET_PARM( PARM_THIRDPERSON ))
+		return;
+	if( FBitSet( ent->curstate.effects, EF_NODRAW | EF_NOSHADOW ) ||
+		ent->curstate.movetype == MOVETYPE_FOLLOW || !R_OpaqueEntity( ent ))
+		return;
+
+	if( ent->model->type == mod_brush &&
+		FBitSet( ent->model->flags, MODEL_TRANSPARENT | MODEL_LIQUID ))
+		return;
+
+	if( ent->model->type != mod_brush &&
+		ent->model->type != mod_alias &&
+		ent->model->type != mod_studio )
+		return;
+
+	if( !R_ShadowEntityInLightBounds( ent ))
+		return;
+
+	RI.currententity = ent;
+	RI.currentmodel = ent->model;
+
+	switch( ent->model->type )
+	{
+	case mod_brush: R_DrawBrushModelShadow( ent ); break;
+	case mod_alias: R_DrawAliasModelShadow( ent ); break;
+	case mod_studio: R_DrawStudioModelShadow( ent ); break;
+	default: break;
+	}
+}
+
+/*
+==========================
+R_DrawEntityShadowCasters
+
+Use the light-space volume rather than the camera draw list so off-screen
+entities can still cast into the visible shadow region.
+==========================
+*/
+void R_DrawEntityShadowCasters( const matrix4x4 lightView, const matrix4x4 lightProjection, const vec3_t lightEye, float radius )
+{
+	if( !tr.entities && !tr.draw_list )
 		return;
 
 	const ref_instance_t savedRI = RI;
@@ -95,16 +202,34 @@ void R_DrawEntityShadowCasters( const matrix4x4 lightView, const matrix4x4 light
 	const qboolean savedModelviewIdentity = tr.modelviewIdentity;
 	const qboolean savedFlipViewModel = tr.fFlipViewModel;
 	const float savedBlend = tr.blend;
+	cl_entity_t *savedViewEnt = tr.viewent;
+	tr.viewent = NULL; // Let model culling use the orthographic light frustum.
 
-	// Reuse the normal entity model renderers with the light camera.
-	// Studio bones are generated in world space; brush and alias renderers
-	// apply their entity transforms on top of this world-view matrix.
+	vec3_t lightRight, lightUp, lightDir;
+	for( int i = 0; i < 3; ++i )
+	{
+		lightRight[i] = lightView[0][i];
+		lightUp[i] = lightView[1][i];
+		lightDir[i] = -lightView[2][i];
+	}
+	VectorNormalize( lightRight );
+	VectorNormalize( lightUp );
+	VectorNormalize( lightDir );
+
 	Matrix4x4_Copy( RI.worldviewMatrix, lightView );
 	Matrix4x4_Copy( RI.modelviewMatrix, lightView );
 	Matrix4x4_Copy( RI.projectionMatrix, lightProjection );
 	Matrix4x4_Concat( RI.worldviewProjectionMatrix, lightProjection, lightView );
 	VectorCopy( lightEye, RI.rvp.vieworigin );
 	VectorCopy( lightEye, RI.cullorigin );
+	VectorCopy( lightDir, RI.vforward );
+	VectorCopy( lightRight, RI.vright );
+	VectorCopy( lightUp, RI.vup );
+	VectorCopy( lightDir, RI.cull_vforward );
+	VectorCopy( lightRight, RI.cull_vright );
+	VectorCopy( lightUp, RI.cull_vup );
+	RI.viewplanedist = DotProduct( lightEye, lightDir );
+	GL_FrustumInitOrtho( &RI.frustum, -radius, radius, radius, -radius, 0.1f, radius * 2.0f );
 
 	pglMatrixMode( GL_PROJECTION );
 	GL_LoadMatrix( lightProjection );
@@ -115,40 +240,19 @@ void R_DrawEntityShadowCasters( const matrix4x4 lightView, const matrix4x4 light
 	tr.fFlipViewModel = false;
 	tr.blend = 1.0f;
 
-	for( uint i = 0; i < tr.draw_list->num_solid_entities; ++i )
+	byte visited[MAX_EDICTS + 1] = { 0 };
+	if( tr.entities )
+		for( uint i = 1; i < tr.max_entities; ++i )
+			R_DrawOneEntityShadowCaster( &tr.entities[i], visited );
+
+	if( tr.draw_list )
 	{
-		cl_entity_t *ent = tr.draw_list->solid_entities[i];
-		if( !ent || !ent->model || ent == tr.viewent ||
-			FBitSet( ent->curstate.effects, EF_NODRAW | EF_NOSHADOW ) ||
-			!R_OpaqueEntity( ent ))
-			continue;
-
-		if( ent->model->type == mod_brush &&
-			FBitSet( ent->model->flags, MODEL_TRANSPARENT | MODEL_LIQUID ))
-			continue;
-
-		RI.currententity = ent;
-		RI.currentmodel = ent->model;
-
-		switch( ent->model->type )
-		{
-		case mod_brush:
-			R_DrawBrushModel( ent );
-			break;
-		case mod_alias:
-			R_DrawAliasModel( ent );
-			break;
-		case mod_studio:
-			R_DrawStudioModelShadow( ent );
-			break;
-		default:
-			// Sprites and non-model renderables do not cast shadow-map depth.
-			break;
-		}
+		for( uint i = 0; i < tr.draw_list->num_solid_entities; ++i )
+			R_DrawOneEntityShadowCaster( tr.draw_list->solid_entities[i], visited );
+		for( uint i = 0; i < tr.draw_list->num_trans_entities; ++i )
+			R_DrawOneEntityShadowCaster( tr.draw_list->trans_entities[i], visited );
 	}
 
-	// Entity renderers may bind multiple texture units. Clean them before
-	// returning to the world receiver pass.
 	GL_CleanUpTextureUnits( 0 );
 	GL_SelectTexture( XASH_TEXTURE0 );
 
@@ -157,6 +261,7 @@ void R_DrawEntityShadowCasters( const matrix4x4 lightView, const matrix4x4 light
 	tr.modelviewIdentity = savedModelviewIdentity;
 	tr.fFlipViewModel = savedFlipViewModel;
 	tr.blend = savedBlend;
+	tr.viewent = savedViewEnt;
 }
 
 /*

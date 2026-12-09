@@ -480,7 +480,8 @@ void R_DrawWorld( void );
 void R_RenderWorldShadowMap( void );
 void R_DrawWaterSurfaces( void );
 void R_DrawBrushModel( cl_entity_t *e );
-void R_DrawEntityShadowCasters( const matrix4x4 lightView, const matrix4x4 lightProjection, const vec3_t lightEye );
+void R_DrawBrushModelShadow( cl_entity_t *e );
+void R_DrawEntityShadowCasters( const matrix4x4 lightView, const matrix4x4 lightProjection, const vec3_t lightEye, float radius );
 void GL_SubdivideSurface( model_t *mod, msurface_t *fa );
 void GL_SetupFogColorForSurfaces( void );
 void R_DrawAlphaTextureChains( void );
@@ -533,6 +534,7 @@ void Mod_StudioUnloadTextures( void *data );
 //
 void Mod_LoadAliasModel( model_t *mod, const void *buffer, qboolean *loaded );
 void R_DrawAliasModel( cl_entity_t *e );
+void R_DrawAliasModelShadow( cl_entity_t *e );
 void R_AliasInit( void );
 
 //

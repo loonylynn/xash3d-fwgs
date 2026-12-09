@@ -1861,6 +1861,84 @@ static int R_SortBrushModelSurfaces( cl_entity_t *e, model_t *clmodel, vec3_t mi
 
 /*
 =================
+R_DrawBrushModelShadow
+
+Depth-only rendering for opaque brush-model entities.
+=================
+*/
+void R_DrawBrushModelShadow( cl_entity_t *e )
+{
+	if( !e || !e->model || !FBitSet( RI.rvp.flags, RF_DRAW_WORLD ))
+		return;
+
+	model_t *model = e->model;
+	if( VectorIsNull( e->angles ))
+		R_TranslateForEntity( e );
+	else
+		R_RotateForEntity( e );
+
+	GL_SelectTexture( XASH_TEXTURE0 );
+	pglDisable( GL_TEXTURE_2D );
+	pglDisable( GL_ALPHA_TEST );
+	pglDisable( GL_BLEND );
+
+	const int first = model->firstmodelsurface;
+	const int end = first + model->nummodelsurfaces;
+	if( first >= 0 && end > first && end <= model->numsurfaces )
+	{
+		for( int i = first; i < end; ++i )
+		{
+			msurface_t *surf = &model->surfaces[i];
+			if( !surf->polys ||
+				FBitSet( surf->flags, SURF_DRAWSKY | SURF_DRAWTURB | SURF_TRANSPARENT ))
+				continue;
+
+			texture_t *animatedTexture = R_TextureAnimation( surf );
+			gl_texture_t *texture = animatedTexture ?
+				R_GetTexture( animatedTexture->gl_texturenum ) : NULL;
+			const qboolean alphaTest = texture && FBitSet( texture->flags, TF_HAS_ALPHA );
+			if( alphaTest )
+			{
+				GL_Bind( XASH_TEXTURE0, animatedTexture->gl_texturenum );
+				pglEnable( GL_TEXTURE_2D );
+				pglEnable( GL_ALPHA_TEST );
+				pglAlphaFunc( GL_GREATER, 0.0f );
+			}
+			else
+			{
+				pglDisable( GL_ALPHA_TEST );
+				pglDisable( GL_TEXTURE_2D );
+			}
+
+			for( glpoly2_t *poly = surf->polys; poly; poly = poly->next )
+			{
+				if( poly->numverts < 3 )
+					continue;
+
+				pglBegin( GL_POLYGON );
+				float *vertex = poly->verts[0];
+				for( int v = 0; v < poly->numverts; ++v, vertex += VERTEXSIZE )
+				{
+					if( alphaTest )
+						pglTexCoord2f( vertex[3], vertex[4] );
+					pglVertex3fv( vertex );
+				}
+				pglEnd();
+			}
+
+			if( alphaTest )
+			{
+				pglDisable( GL_ALPHA_TEST );
+				pglAlphaFunc( GL_GREATER, DEFAULT_ALPHATEST );
+				pglDisable( GL_TEXTURE_2D );
+			}
+		}
+	}
+	R_LoadIdentity();
+}
+
+/*
+=================
 R_DrawBrushModel
 =================
 */
@@ -3791,7 +3869,7 @@ void R_RenderWorldShadowMap( void )
 
 	// Only opaque model entities cast. Static BSP surfaces remain receivers
 	// but are intentionally absent from the depth pass.
-	R_DrawEntityShadowCasters( lightView, lightProjection, eye );
+	R_DrawEntityShadowCasters( lightView, lightProjection, eye, radius );
 
 	GL_EndShadowMap();
 
