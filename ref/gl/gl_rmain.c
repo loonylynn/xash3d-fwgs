@@ -183,11 +183,6 @@ static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited, const 
 		ent->curstate.movetype == MOVETYPE_FOLLOW || !R_OpaqueEntity( ent ))
 		return;
 
-	if( ent->model->type == mod_brush &&
-		FBitSet( ent->model->flags, MODEL_TRANSPARENT | MODEL_LIQUID ))
-		return;
-
-
 	if( !R_ShadowEntityInLightBounds( ent ))
 		return;
 
