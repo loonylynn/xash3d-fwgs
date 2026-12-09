@@ -141,7 +141,7 @@ static qboolean R_ShadowEntityInLightBounds( const cl_entity_t *ent )
 R_DrawOneEntityShadowCaster
 ==========================
 */
-static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited )
+static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited, const cl_entity_t *viewEnt )
 {
 	if( !ent || !ent->model || ent == CL_GetEntityByIndex( 0 ))
 		return;
@@ -153,7 +153,7 @@ static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited )
 		visited[ent->index] = 1;
 	}
 
-	if( ent == tr.viewent && !ENGINE_GET_PARM( PARM_THIRDPERSON ))
+	if( ent == viewEnt && !ENGINE_GET_PARM( PARM_THIRDPERSON ))
 		return;
 	if( FBitSet( ent->curstate.effects, EF_NODRAW | EF_NOSHADOW ) ||
 		ent->curstate.movetype == MOVETYPE_FOLLOW || !R_OpaqueEntity( ent ))
@@ -243,14 +243,14 @@ void R_DrawEntityShadowCasters( const matrix4x4 lightView, const matrix4x4 light
 	byte visited[MAX_EDICTS + 1] = { 0 };
 	if( tr.entities )
 		for( uint i = 1; i < tr.max_entities; ++i )
-			R_DrawOneEntityShadowCaster( &tr.entities[i], visited );
+			R_DrawOneEntityShadowCaster( &tr.entities[i], visited, savedViewEnt );
 
 	if( tr.draw_list )
 	{
 		for( uint i = 0; i < tr.draw_list->num_solid_entities; ++i )
-			R_DrawOneEntityShadowCaster( tr.draw_list->solid_entities[i], visited );
+			R_DrawOneEntityShadowCaster( tr.draw_list->solid_entities[i], visited, savedViewEnt );
 		for( uint i = 0; i < tr.draw_list->num_trans_entities; ++i )
-			R_DrawOneEntityShadowCaster( tr.draw_list->trans_entities[i], visited );
+			R_DrawOneEntityShadowCaster( tr.draw_list->trans_entities[i], visited, savedViewEnt );
 	}
 
 	GL_CleanUpTextureUnits( 0 );
