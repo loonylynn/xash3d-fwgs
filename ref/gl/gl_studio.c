@@ -7452,6 +7452,7 @@ qboolean R_StudioFillAPI( engine_studio_api_t *api, r_studio_interface_t *pDefau
 	pDefaultDraw->version         = STUDIO_INTERFACE_VERSION;
 	pDefaultDraw->StudioDrawModel  = R_StudioDrawModel;
 	pDefaultDraw->StudioDrawPlayer = R_StudioDrawPlayer;
+	pDefaultDraw->StudioHasRagdollPose = NULL;
 
 	return true;
 }
