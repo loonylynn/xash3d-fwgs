@@ -3867,8 +3867,8 @@ void R_RenderWorldShadowMap( void )
 	if( !GL_BeginShadowMap( size ))
 		return;
 
-	// Only eligible NPC Studio models cast. Static BSP surfaces remain receivers
-	// but are intentionally absent from the depth pass.
+	// Eligible Studio and Alias entities cast. Brush entities and static BSP surfaces
+	// are excluded from the depth pass.
 	R_DrawEntityShadowCasters( lightView, lightProjection, eye, radius );
 
 	GL_EndShadowMap();
