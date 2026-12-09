@@ -159,12 +159,8 @@ static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited, const 
 		ent->curstate.movetype == MOVETYPE_FOLLOW || !R_OpaqueEntity( ent ))
 		return;
 
-	if( ent->model->type == mod_brush &&
-		FBitSet( ent->model->flags, MODEL_TRANSPARENT | MODEL_LIQUID ))
-		return;
-
-	if( ent->model->type != mod_brush &&
-		ent->model->type != mod_alias &&
+	// Brush-model entities are excluded from the entity shadow-caster pass.
+	if( ent->model->type != mod_alias &&
 		ent->model->type != mod_studio )
 		return;
 
@@ -176,7 +172,6 @@ static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited, const 
 
 	switch( ent->model->type )
 	{
-	case mod_brush: R_DrawBrushModelShadow( ent ); break;
 	case mod_alias: R_DrawAliasModelShadow( ent ); break;
 	case mod_studio: R_DrawStudioModelShadow( ent ); break;
 	default: break;
