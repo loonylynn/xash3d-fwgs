@@ -188,7 +188,7 @@
 "    vec2 uv = projected.xy * 0.5 + 0.5;\n"
 "    float receiverDepth = projected.z * 0.5 + 0.5;\n"
 "    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || receiverDepth < 0.0 || receiverDepth > 1.0) return 1.0;\n"
-"    // 5x5 Gaussian-weighted PCF softens the edge without filtering raw depth.
+"    // 5x5 Gaussian-weighted PCF softens the edge without filtering raw depth.\n"
 "    // The radius scales the tap spacing without adding depth samples.\n"
 "    // Clamp taps to texel centers so the kernel cannot wrap at the map border.\n"
 "    float visibility = 0.0;\n"
