@@ -1939,6 +1939,95 @@ void R_DrawBrushModelShadow( cl_entity_t *e )
 
 /*
 =================
+R_DrawWorldShadowCasters
+
+Render opaque world BSP surfaces into the directional shadow depth map.
+The caller has already installed the light-space matrices and frustum.
+=================
+*/
+void R_DrawWorldShadowCasters( void )
+{
+	if( !WORLDMODEL || !WORLDMODEL->surfaces )
+		return;
+
+	const int first = WORLDMODEL->firstmodelsurface;
+	const int end = first + WORLDMODEL->nummodelsurfaces;
+	if( first < 0 || end <= first || end > WORLDMODEL->numsurfaces )
+		return;
+
+	RI.currententity = CL_GetEntityByIndex( 0 );
+	RI.currentmodel = WORLDMODEL;
+	VectorCopy( RI.cullorigin, tr.modelorg );
+
+	GL_SelectTexture( XASH_TEXTURE0 );
+	pglDisable( GL_BLEND );
+	pglDisable( GL_ALPHA_TEST );
+	pglAlphaFunc( GL_GREATER, DEFAULT_ALPHATEST );
+	pglDisable( GL_TEXTURE_2D );
+
+	for( int i = first; i < end; ++i )
+	{
+		msurface_t *surf = &WORLDMODEL->surfaces[i];
+		if( !surf->polys || !surf->texinfo || !surf->texinfo->texture ||
+			FBitSet( surf->flags, SURF_DRAWSKY | SURF_DRAWTURB | SURF_TRANSPARENT ))
+			continue;
+
+		// This is a conservative surface-bounds test against the same
+		// orthographic light frustum used for entity caster selection.
+		if( surf->info && GL_FrustumCullBox(
+			&RI.frustum, surf->info->mins, surf->info->maxs, RI.frustum.clipFlags ))
+			continue;
+
+		texture_t *animatedTexture = R_TextureAnimation( surf );
+		gl_texture_t *texture = animatedTexture ?
+			R_GetTexture( animatedTexture->gl_texturenum ) : NULL;
+		const qboolean alphaTest = texture && FBitSet( texture->flags, TF_HAS_ALPHA );
+
+		if( alphaTest )
+		{
+			GL_Bind( XASH_TEXTURE0, animatedTexture->gl_texturenum );
+			pglEnable( GL_TEXTURE_2D );
+			pglEnable( GL_ALPHA_TEST );
+			pglAlphaFunc( GL_GREATER, 0.0f );
+		}
+		else
+		{
+			pglDisable( GL_ALPHA_TEST );
+			pglDisable( GL_TEXTURE_2D );
+		}
+
+		for( glpoly2_t *poly = surf->polys; poly; poly = poly->next )
+		{
+			if( poly->numverts < 3 )
+				continue;
+
+			pglBegin( GL_POLYGON );
+			float *vertex = poly->verts[0];
+			for( int v = 0; v < poly->numverts; ++v, vertex += VERTEXSIZE )
+			{
+				if( alphaTest )
+					pglTexCoord2f( vertex[3], vertex[4] );
+				pglVertex3fv( vertex );
+			}
+			pglEnd();
+		}
+
+		if( alphaTest )
+		{
+			pglDisable( GL_ALPHA_TEST );
+			pglAlphaFunc( GL_GREATER, DEFAULT_ALPHATEST );
+			pglDisable( GL_TEXTURE_2D );
+		}
+	}
+
+	pglDisable( GL_ALPHA_TEST );
+	pglAlphaFunc( GL_GREATER, DEFAULT_ALPHATEST );
+	pglDisable( GL_TEXTURE_2D );
+	pglDisable( GL_BLEND );
+}
+
+/*
+=================
 R_DrawBrushModel
 =================
 */
