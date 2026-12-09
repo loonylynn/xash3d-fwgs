@@ -229,7 +229,9 @@ void R_DrawEntityShadowCasters( const matrix4x4 lightView, const matrix4x4 light
 	VectorCopy( lightRight, RI.cull_vright );
 	VectorCopy( lightUp, RI.cull_vup );
 	RI.viewplanedist = DotProduct( lightEye, lightDir );
-	GL_FrustumInitOrtho( &RI.frustum, -radius, radius, radius, -radius, 0.1f, radius * 2.0f );
+	// GL_FrustumInitOrtho follows Quake's inverted ortho convention: its
+	// vertical and depth limits are ordered opposite to CreateOrtho above.
+	GL_FrustumInitOrtho( &RI.frustum, -radius, radius, -radius, radius, radius * 2.0f, 0.1f );
 
 	pglMatrixMode( GL_PROJECTION );
 	GL_LoadMatrix( lightProjection );
