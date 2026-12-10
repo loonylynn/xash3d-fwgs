@@ -5710,9 +5710,10 @@ static qboolean R_StudioBuildViewModelHeatField( studio_heat_field_t *field )
 		return false;
 
 	/*
-	 * Visual intensity follows accumulated heat from the first shot. The
-	 * gameplay restart threshold is deliberately not used here: it controls
-	 * when firing resumes, not when the barrel starts glowing.
+	 * Let heat accumulate briefly before the glow becomes visible. From that
+	 * onset it ramps to full brightness and spread at the overheat cap; because
+	 * the SDK cools the same heat value after firing stops, the afterglow fades
+	 * naturally over the weapon's cooling interval.
 	 */
 	/* Hold the glow back slightly, then ease it up to full intensity at overheat. */
 	progress = Q_min( 1.0f, Q_max( 0.0f, ( heat - 0.05f ) / 0.95f ));
