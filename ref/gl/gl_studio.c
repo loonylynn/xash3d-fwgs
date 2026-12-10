@@ -5920,16 +5920,6 @@ static void R_StudioDrawPoints( void )
 
 		R_StudioSubmitMesh( ptricmds, pstudionorms, s, t, shellscale, 0 );
 
-		if( RI.currententity == tr.viewent &&
-			!FBitSet( g_nFaceFlags, STUDIO_NF_CHROME | STUDIO_NF_ADDITIVE ))
-		{
-			const int textureIndex = pskinref[pmesh->skinref];
-			const int heatTexture = R_StudioGetHeatTexture( m_pStudioHeader, textureIndex );
-			R_StudioDrawHeatOverlay(
-				heatTexture, textureIndex,
-				ptricmds, pstudionorms, s, t, shellscale );
-		}
-
 		if( FBitSet( g_nFaceFlags, STUDIO_NF_MASKED ))
 		{
 			pglAlphaFunc( GL_GREATER, DEFAULT_ALPHATEST );
@@ -5940,6 +5930,16 @@ static void R_StudioDrawPoints( void )
 			pglDepthMask( GL_TRUE );
 			pglDisable( GL_BLEND );
 			R_AllowFog( true );
+		}
+
+		if( RI.currententity == tr.viewent &&
+			!FBitSet( g_nFaceFlags, STUDIO_NF_CHROME | STUDIO_NF_ADDITIVE ))
+		{
+			const int textureIndex = pskinref[pmesh->skinref];
+			const int heatTexture = R_StudioGetHeatTexture( m_pStudioHeader, textureIndex );
+			R_StudioDrawHeatOverlay(
+				heatTexture, textureIndex,
+				ptricmds, pstudionorms, s, t, shellscale );
 		}
 
 		r_stats.c_studio_polys += pmesh->numtris;
