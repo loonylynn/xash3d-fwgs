@@ -149,7 +149,7 @@ static cvar_t			*cl_righthand = NULL;
 
 static r_studio_interface_t	*pStudioDraw;
 
-#define MAX_STUDIO_HEAT_TEXTURES 512
+#define MAX_STUDIO_HEAT_TEXTURES 4096
 #define VIEWMODEL_HEAT_STATE_MARKER 0x4854
 
 typedef struct
@@ -7341,11 +7341,10 @@ static void R_StudioLoadTexture( model_t *mod, studiohdr_t *phdr, mstudiotexture
 			heatTexture->textureIndex = textureIndex;
 			heatTexture->texture = 0;
 
-			if( R_SearchForTextureReplacement( texname, sizeof( texname ),
-				mdlname, "materials/%s/%s.tga", mdlname, heatName ))
-			{
+			Q_snprintf( texname, sizeof( texname ),
+				"materials/%s/%s.tga", mdlname, heatName );
+			if( gEngfuncs.fsapi && gEngfuncs.fsapi->FileExists( texname, false ))
 				heatTexture->texture = GL_LoadTexture( texname, NULL, 0, TF_FORCE_COLOR );
-			}
 		}
 	}
 }
