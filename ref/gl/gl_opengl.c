@@ -1288,6 +1288,7 @@ static void GL_InitCommands( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_viewmodel_heat_range );
 	gEngfuncs.Cvar_RegisterVariable( &r_viewmodel_heat_radius );
 	gEngfuncs.Cvar_RegisterVariable( &r_viewmodel_heat_softness );
+	gEngfuncs.Cvar_RegisterVariable( &r_viewmodel_heat_debug );
 	gEngfuncs.Cvar_RegisterVariable( &r_ripple );
 	gEngfuncs.Cvar_RegisterVariable( &r_ripple_updatetime );
 	gEngfuncs.Cvar_RegisterVariable( &r_ripple_spawntime );
