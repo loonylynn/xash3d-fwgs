@@ -5798,7 +5798,7 @@ static void R_StudioHeatVertexColor( const float position[3], byte color[4] )
 		color[0] = 255;
 		color[1] = 14;
 		color[2] = 0;
-		color[3] = 230;
+		color[3] = 255;
 		return;
 	}
 
@@ -5861,9 +5861,17 @@ static void R_StudioDrawHeatOverlay(
 		pglEnable( GL_ALPHA_TEST );
 	}
 
-	pglBlendFunc( GL_SRC_ALPHA, GL_ONE );
 	pglDepthMask( GL_FALSE );
-	pglEnable( GL_BLEND );
+	if( debugHeat )
+	{
+		/* Opaque diagnostic overlay: remove blending from the equation too. */
+		pglDisable( GL_BLEND );
+	}
+	else
+	{
+		pglBlendFunc( GL_SRC_ALPHA, GL_ONE );
+		pglEnable( GL_BLEND );
+	}
 
 #if !XASH_GL_STATIC
 	if( !debugHeat )
