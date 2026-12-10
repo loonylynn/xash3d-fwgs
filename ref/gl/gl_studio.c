@@ -5669,6 +5669,10 @@ static qboolean R_StudioBuildViewModelHeatField( studio_heat_field_t *field )
 		return false;
 	VectorScale( field->axis, 1.0f / axisLength, field->axis );
 
+	/* Rebuild attachments from the current interpolated studio pose before using the muzzle. */
+	if( m_pStudioHeader->numattachments > 0 )
+		R_StudioCalcAttachments();
+
 	/* GoldSrc viewmodels use attachment 0 for the muzzle flash when available. */
 	if( m_pStudioHeader->numattachments > 0 )
 	{
