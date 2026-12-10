@@ -5858,7 +5858,7 @@ static void R_StudioDrawHeatOverlay(
 	if( r_viewmodel_heat_debug.value > 0.0f && ( tr.realframecount % 120 ) == 0 )
 	{
 		gEngfuncs.Con_Printf(
-			"[Viewmodel heat test] overlay reached: entity=%d path=%s\\n",
+			"[Viewmodel heat test] overlay reached: entity=%d path=%s\n",
 			RI.currententity->index,
 			shaderHeat ? "GL2 shader" : "fixed-function fallback" );
 	}
