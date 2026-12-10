@@ -1206,8 +1206,8 @@ qboolean GL2_SetBloomEffect( qboolean enabled, float threshold, float extract, f
 ================
 GL2_SetShadowMapEffect
 
-Temporarily enable depth-map sampling for the world receiver pass.
-The matrix is in OpenGL column-major order.
+Temporarily enable two-cascade depth-map sampling for world receivers.
+Both matrices are in OpenGL column-major order; the atlas stores two square tiles.
 ================
 */
 qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float nearMatrix[16], const float farMatrix[16], const float viewOrigin[3], float splitDistance, float blendDistance, float strength, float bias, float filterRadius, int atlasSize )
