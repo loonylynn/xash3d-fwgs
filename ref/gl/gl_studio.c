@@ -148,7 +148,7 @@ CVAR_DEFINE_AUTO( r_viewmodel_heat, "1", FCVAR_GLCONFIG, "draw a procedural muzz
 CVAR_DEFINE_AUTO( r_viewmodel_heat_range, "0.82", FCVAR_GLCONFIG, "maximum fraction of the viewmodel depth reached by weapon heat" );
 CVAR_DEFINE_AUTO( r_viewmodel_heat_radius, "1.35", FCVAR_GLCONFIG, "weapon heat field radial radius multiplier" );
 CVAR_DEFINE_AUTO( r_viewmodel_heat_softness, "0.12", FCVAR_GLCONFIG, "weapon heat field end-fade width as a fraction of viewmodel depth" );
-CVAR_DEFINE_AUTO( r_viewmodel_heat_debug, "0", 0, "1=solid viewmodel diagnostic; 2=real heat data with CPU gradient fallback" );
+CVAR_DEFINE_AUTO( r_viewmodel_heat_debug, "0", 0, "1=solid viewmodel diagnostic; 2=real heat CPU fallback; 3=real heat GL2 shader test" );
 static cvar_t			*cl_righthand = NULL;
 
 static r_studio_interface_t	*pStudioDraw;
@@ -5714,7 +5714,11 @@ static qboolean R_StudioBuildViewModelHeatField( studio_heat_field_t *field )
 	 * gameplay restart threshold is deliberately not used here: it controls
 	 * when firing resumes, not when the barrel starts glowing.
 	 */
-	progress = Q_min( 1.0f, Q_max( 0.0f, heat ));
+	/* Hold the glow back slightly, then ease it up to full intensity at overheat. */
+	progress = Q_min( 1.0f, Q_max( 0.0f, ( heat - 0.05f ) / 0.95f ));
+	progress = progress * progress * ( 3.0f - 2.0f * progress );
+	if( progress <= 0.001f )
+		return false;
 
 	/* The view direction gives a stable muzzle-to-receiver axis in posed space. */
 	VectorScale( RI.vforward, -1.0f, field->axis );
@@ -5809,10 +5813,10 @@ static qboolean R_StudioBuildViewModelHeatField( studio_heat_field_t *field )
 		maxDistance * Q_min( 0.35f, Q_max( 0.02f, r_viewmodel_heat_softness.value )));
 	field->params[3] = 0.0f;
 
-	int segment = (int)( heat * 4.0f );
+	int segment = (int)( progress * 4.0f );
 	if( segment > 3 )
 		segment = 3;
-	const float fraction = heat * 4.0f - segment;
+	const float fraction = progress * 4.0f - segment;
 	for( int channel = 0; channel < 3; ++channel )
 		field->color[channel] = heatStops[segment][channel] +
 			( heatStops[segment + 1][channel] - heatStops[segment][channel] ) * fraction;
@@ -5874,6 +5878,7 @@ static void R_StudioDrawHeatOverlay(
 	const int debugMode = (int)r_viewmodel_heat_debug.value;
 	const qboolean debugHeat = debugMode == 1;
 	const qboolean traceHeat = debugMode >= 2;
+	const qboolean forceCpuHeat = debugMode == 2;
 	const qboolean masked = FBitSet( g_nFaceFlags, STUDIO_NF_MASKED );
 
 	if( FBitSet( g_nFaceFlags, STUDIO_NF_ADDITIVE ) ||
@@ -5887,14 +5892,14 @@ static void R_StudioDrawHeatOverlay(
 	 * illuminating transparent pixels.
 	 */
 	R_StudioSetupSkin( m_pStudioHeader, baseTextureIndex );
-	if( debugHeat || traceHeat )
+	if( debugHeat || debugMode == 2 )
 	{
 		/* Use white so the diagnostic tests the heat field, not the skin texture. */
 		GL_Bind( XASH_TEXTURE0, tr.whiteTexture );
 		pglDisable( GL_ALPHA_TEST );
 	}
 	pglTexEnvf( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
-	if( masked && !debugHeat && !traceHeat )
+	if( masked && !debugHeat && debugMode != 2 )
 	{
 		/* Keep transparent texels out without clipping low-intensity heat. */
 		pglAlphaFunc( GL_GREATER, 0.001f );
@@ -5915,7 +5920,7 @@ static void R_StudioDrawHeatOverlay(
 
 #if !XASH_GL_STATIC
 	/* Mode 2 intentionally forces the CPU fallback with the real heat field. */
-	if( !debugHeat && !traceHeat )
+	if( !debugHeat && !forceCpuHeat )
 		shaderHeat = GL2_SetViewmodelHeatEffect(
 			true, field.origin, field.axis, field.params, field.color );
 #endif
