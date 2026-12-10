@@ -40,19 +40,30 @@ contract.
   from posed geometry near the muzzle (default `1.35`).
 - `r_viewmodel_heat_softness` controls the end fade width as a fraction of the
   viewmodel depth (default `0.12`).
-- `r_viewmodel_heat_debug 1` shows a solid diagnostic overlay;
-  `r_viewmodel_heat_debug 2` tests the real heat field through the CPU
-  gradient fallback; `r_viewmodel_heat_debug 3` tests the real heat field
-  through the GL2 shader path.
 
-## Rendering paths
+## Rendering paths and diagnostics
 
-When GL2Shim is active, a dedicated GLSL vertex/fragment variant evaluates the
-heat field per fragment for a smooth propagation boundary. The CPU fallback
-evaluates the same field at posed vertices and relies on normal smooth color
-interpolation. The original diffuse texture and lighting pass remain
-untouched; the heat pass uses additive blending, and masked studio materials
-retain their alpha cutouts. Third-person and world weapon models are excluded.
+The production/default path uses the CPU gradient fallback. It evaluates the
+same procedural field at posed vertices and relies on smooth vertex-color
+interpolation. This is the path currently confirmed to render correctly on
+the tested GL2Shim/Mesa setup.
+
+The optional GL2 shader path evaluates the field per fragment. It remains
+under investigation and is not selected by default.
+
+- `r_viewmodel_heat_debug 1`: solid red CPU diagnostic.
+- `r_viewmodel_heat_debug 2`: real heat field through the CPU gradient fallback.
+- `r_viewmodel_heat_debug 3`: solid diagnostic through the GL2 shader, isolating
+  shader submission from heat-field coordinates and interpolation.
+- `r_viewmodel_heat_debug 4`: real heat field through the GL2 shader.
+
+The shader diagnostic modes suppress the CPU fallback if GL2 shader setup
+fails, so they cannot silently appear successful by drawing the fallback.
+The renderer prints which path was selected.
+
+The original diffuse texture and lighting pass remain untouched; masked studio
+materials retain their alpha cutouts in the normal rendering path. Third-person
+and world weapon models are excluded.
 
 The model's attachment 0 is used as the muzzle origin when it exists. Models
 without attachments fall back to the forward-most point of their studio bounds.
