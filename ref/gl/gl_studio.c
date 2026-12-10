@@ -5649,6 +5649,7 @@ static qboolean R_StudioGetHeatOverlayColor( byte color[4] )
 
 	if( !r_viewmodel_heat.value || !RI.currententity ||
 		RI.currententity != tr.viewent ||
+		RI.currententity->curstate.rendermode != kRenderNormal ||
 		RI.currententity->curstate.iuser1 != VIEWMODEL_HEAT_STATE_MARKER )
 		return false;
 
