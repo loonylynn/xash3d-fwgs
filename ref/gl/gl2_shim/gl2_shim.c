@@ -1061,6 +1061,8 @@ static void GL2_FlushPrims( void )
 		SetBits( flags, BIT( GL2_FLAG_FOG ));
 	if( gl2wrap.shadow_map )
 		SetBits( flags, BIT( GL2_FLAG_SHADOW_MAP ));
+	if( gl2wrap.viewmodel_heat )
+		SetBits( flags, BIT( GL2_FLAG_VIEWMODEL_HEAT ));
 
 	// disable all vertex attrib pointers
 	if( !gl2wrap_config.vao_mandatory )
