@@ -148,7 +148,7 @@ CVAR_DEFINE_AUTO( r_viewmodel_heat, "1", FCVAR_GLCONFIG, "draw a procedural muzz
 CVAR_DEFINE_AUTO( r_viewmodel_heat_range, "0.82", FCVAR_GLCONFIG, "maximum fraction of the viewmodel depth reached by weapon heat" );
 CVAR_DEFINE_AUTO( r_viewmodel_heat_radius, "1.35", FCVAR_GLCONFIG, "weapon heat field radial radius multiplier" );
 CVAR_DEFINE_AUTO( r_viewmodel_heat_softness, "0.12", FCVAR_GLCONFIG, "weapon heat field end-fade width as a fraction of viewmodel depth" );
-CVAR_DEFINE_AUTO( r_viewmodel_heat_debug, "0", 0, "1=solid CPU diagnostic; 2=real heat CPU fallback; 3=solid GL2 diagnostic; 4=real heat GL2 test" );
+CVAR_DEFINE_AUTO( r_viewmodel_heat_debug, "0", 0, "1=solid CPU diagnostic; 2=real heat field CPU diagnostic" );
 static cvar_t			*cl_righthand = NULL;
 
 static r_studio_interface_t	*pStudioDraw;
@@ -5652,8 +5652,7 @@ static qboolean R_StudioBuildViewModelHeatField( studio_heat_field_t *field )
 
 	const int debugMode = (int)r_viewmodel_heat_debug.value;
 	const qboolean debugHeat = debugMode == 1;
-	const qboolean debugShaderHeat = debugMode == 3;
-	const qboolean traceHeat = debugMode >= 2;
+	const qboolean traceHeat = debugMode == 2;
 	const qboolean isViewModel = RI.currententity &&
 		( RI.currententity == tr.viewent ||
 		  ( debugMode > 0 && tr.viewent &&
@@ -5678,12 +5677,8 @@ static qboolean R_StudioBuildViewModelHeatField( studio_heat_field_t *field )
 	if( !field || !RI.currententity || !m_pStudioHeader || !m_pSubModel )
 		return false;
 
-	/*
-	 * Diagnostic override: paint the complete first-person studio model with
-	 * an unmistakable red-orange overlay. This bypasses the SDK heat marker
-	 * and muzzle geometry, isolating the renderer draw/shader path.
-	 */
-	if( debugHeat || debugShaderHeat )
+	/* CPU diagnostic: paint the complete first-person studio model red. */
+	if( debugHeat )
 	{
 		VectorMA( RI.rvp.vieworigin, 8192.0f, RI.vforward, field->origin );
 		VectorScale( RI.vforward, -1.0f, field->axis );
@@ -5716,7 +5711,6 @@ static qboolean R_StudioBuildViewModelHeatField( studio_heat_field_t *field )
 	 * the SDK cools the same heat value after firing stops, the afterglow fades
 	 * naturally over the weapon's cooling interval.
 	 */
-	/* Hold the glow back slightly, then ease it up to full intensity at overheat. */
 	progress = Q_min( 1.0f, Q_max( 0.0f, ( heat - 0.05f ) / 0.95f ));
 	progress = progress * progress * ( 3.0f - 2.0f * progress );
 	if( progress <= 0.001f )
@@ -5876,13 +5870,9 @@ static void R_StudioDrawHeatOverlay(
 	float s, float t, float shellscale )
 {
 	studio_heat_field_t field;
-	qboolean shaderHeat = false;
 	const int debugMode = (int)r_viewmodel_heat_debug.value;
 	const qboolean debugHeat = debugMode == 1;
-	const qboolean debugShaderHeat = debugMode == 3;
-	const qboolean traceHeat = debugMode >= 2;
-	const qboolean shaderTest = debugMode == 3 || debugMode == 4;
-	const qboolean forceCpuHeat = !shaderTest;
+	const qboolean traceHeat = debugMode == 2;
 	const qboolean masked = FBitSet( g_nFaceFlags, STUDIO_NF_MASKED );
 
 	if( FBitSet( g_nFaceFlags, STUDIO_NF_ADDITIVE ) ||
@@ -5890,22 +5880,19 @@ static void R_StudioDrawHeatOverlay(
 		return;
 
 	/*
-	 * Keep the original skin bound so masked materials retain their cutouts.
-	 * The GLSL path samples only its alpha; the fixed-function fallback also
-	 * modulates the heat tint by the diffuse color, which is preferable to
-	 * illuminating transparent pixels.
+	 * The CPU gradient is the only heat rendering path. In normal rendering,
+	 * retain the weapon's texture; diagnostics use white to isolate the field.
 	 */
 	R_StudioSetupSkin( m_pStudioHeader, baseTextureIndex );
-	if( debugHeat || debugMode == 2 || debugMode == 3 )
+	if( debugHeat || traceHeat )
 	{
-		/* Use white so the diagnostic tests the heat field, not the skin texture. */
 		GL_Bind( XASH_TEXTURE0, tr.whiteTexture );
 		pglDisable( GL_ALPHA_TEST );
 	}
 	pglTexEnvf( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
-	if( masked && !debugHeat && debugMode != 2 && debugMode != 3 )
+
+	if( masked && !debugHeat && !traceHeat )
 	{
-		/* Keep transparent texels out without clipping low-intensity heat. */
 		pglAlphaFunc( GL_GREATER, 0.001f );
 		pglEnable( GL_ALPHA_TEST );
 	}
@@ -5913,7 +5900,7 @@ static void R_StudioDrawHeatOverlay(
 	pglDepthMask( GL_FALSE );
 	if( debugHeat )
 	{
-		/* Opaque diagnostic overlay: remove blending from the equation too. */
+		/* Solid CPU diagnostic: do not blend the test tint with the model. */
 		pglDisable( GL_BLEND );
 	}
 	else
@@ -5922,57 +5909,23 @@ static void R_StudioDrawHeatOverlay(
 		pglEnable( GL_BLEND );
 	}
 
-#if !XASH_GL_STATIC
-	/* Keep the proven CPU gradient as the normal renderer path; shader modes are opt-in tests. */
-	if( !debugHeat && !forceCpuHeat )
-		shaderHeat = GL2_SetViewmodelHeatEffect(
-			true, field.origin, field.axis, field.params, field.color );
-#endif
-	if( !shaderHeat && shaderTest )
-	{
-		gEngfuncs.Con_Printf(
-			"[Viewmodel heat test] GL2 shader setup failed; shader-test fallback suppressed\n" );
-		if( masked )
-		{
-			pglAlphaFunc( GL_GREATER, DEFAULT_ALPHATEST );
-			pglDisable( GL_ALPHA_TEST );
-		}
-		pglDepthMask( GL_TRUE );
-		pglDisable( GL_BLEND );
-		pglBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
-		pglTexEnvf( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
-		R_StudioSetupSkin( m_pStudioHeader, baseTextureIndex );
-		return;
-	}
-	if( !shaderHeat )
-	{
-		g_studioHeatField = field;
-		g_studioHeatFallbackActive = true;
-	}
+	g_studioHeatField = field;
+	g_studioHeatFallbackActive = true;
 
 	if( debugHeat && ( tr.realframecount % 120 ) == 0 )
 	{
 		gEngfuncs.Con_Printf(
-			"[Viewmodel heat test] solid diagnostic overlay: entity=%d\n",
+			"[Viewmodel heat test] solid CPU gradient diagnostic: entity=%d\n",
 			RI.currententity->index );
-	}
-	else if( debugShaderHeat && ( tr.realframecount % 120 ) == 0 )
-	{
-		gEngfuncs.Con_Printf( "[Viewmodel heat test] solid diagnostic using GL2 shader\n" );
 	}
 	else if( traceHeat && ( tr.realframecount % 120 ) == 0 )
 	{
 		gEngfuncs.Con_Printf(
-			"[Viewmodel heat test] real heat field using %s\n",
-			shaderHeat ? "GL2 shader" : "CPU gradient fallback" );
+			"[Viewmodel heat test] real heat field using CPU gradient\n" );
 	}
 
 	R_StudioSubmitMesh( ptricmds, pstudionorms, s, t, shellscale, 0 );
 
-#if !XASH_GL_STATIC
-	if( shaderHeat )
-		GL2_SetViewmodelHeatEffect( false, NULL, NULL, NULL, NULL );
-#endif
 	g_studioHeatFallbackActive = false;
 	if( masked )
 	{
