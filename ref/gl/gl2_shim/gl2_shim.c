@@ -1229,13 +1229,6 @@ qboolean GL2_SetBloomEffect( qboolean enabled, float threshold, float extract, f
 	return true;
 }
 
-qboolean GL2_SetViewmodelHeatEffect(
-	qboolean enabled, const float origin[3], const float axis[3],
-	const float params[4], const float color[4] )
-{
-	if( !gl2wrap_init )
-		return false;
-
 /*
 ================
 GL2_SetShadowMapEffect
@@ -1307,6 +1300,14 @@ qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float n
 
 	return true;
 }
+
+
+qboolean GL2_SetViewmodelHeatEffect(
+	qboolean enabled, const float origin[3], const float axis[3],
+	const float params[4], const float color[4] )
+{
+	if( !gl2wrap_init )
+		return false;
 
 
 
