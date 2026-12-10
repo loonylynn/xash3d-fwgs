@@ -5792,6 +5792,16 @@ static qboolean R_StudioBuildViewModelHeatField( studio_heat_field_t *field )
 
 static void R_StudioHeatVertexColor( const float position[3], byte color[4] )
 {
+	if( r_viewmodel_heat_debug.value > 0.0f )
+	{
+		/* A constant fallback tint removes all heat-field math from the test. */
+		color[0] = 255;
+		color[1] = 14;
+		color[2] = 0;
+		color[3] = 230;
+		return;
+	}
+
 	vec3_t relative, radial;
 	VectorSubtract( position, g_studioHeatField.origin, relative );
 	float axial = DotProduct( relative, g_studioHeatField.axis );
@@ -5820,6 +5830,7 @@ static void R_StudioDrawHeatOverlay(
 {
 	studio_heat_field_t field;
 	qboolean shaderHeat = false;
+	const qboolean debugHeat = r_viewmodel_heat_debug.value > 0.0f;
 	const qboolean masked = FBitSet( g_nFaceFlags, STUDIO_NF_MASKED );
 
 	if( FBitSet( g_nFaceFlags, STUDIO_NF_CHROME | STUDIO_NF_ADDITIVE ) ||
@@ -5833,8 +5844,17 @@ static void R_StudioDrawHeatOverlay(
 	 * illuminating transparent pixels.
 	 */
 	R_StudioSetupSkin( m_pStudioHeader, baseTextureIndex );
+	if( debugHeat )
+	{
+		/*
+		 * Use white and ignore alpha cutouts so the diagnostic proves whether
+		 * the studio mesh can display an additive vertex-color overlay at all.
+		 */
+		GL_Bind( XASH_TEXTURE0, tr.whiteTexture );
+		pglDisable( GL_ALPHA_TEST );
+	}
 	pglTexEnvf( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
-	if( masked )
+	if( masked && !debugHeat )
 	{
 		/* Keep transparent texels out without clipping low-intensity heat. */
 		pglAlphaFunc( GL_GREATER, 0.001f );
@@ -5846,8 +5866,9 @@ static void R_StudioDrawHeatOverlay(
 	pglEnable( GL_BLEND );
 
 #if !XASH_GL_STATIC
-	shaderHeat = GL2_SetViewmodelHeatEffect(
-		true, field.origin, field.axis, field.params, field.color );
+	if( !debugHeat )
+		shaderHeat = GL2_SetViewmodelHeatEffect(
+			true, field.origin, field.axis, field.params, field.color );
 #endif
 	if( !shaderHeat )
 	{
@@ -5860,7 +5881,8 @@ static void R_StudioDrawHeatOverlay(
 		gEngfuncs.Con_Printf(
 			"[Viewmodel heat test] overlay reached: entity=%d path=%s\n",
 			RI.currententity->index,
-			shaderHeat ? "GL2 shader" : "fixed-function fallback" );
+			debugHeat ? "forced constant-color fallback" :
+				( shaderHeat ? "GL2 shader" : "fixed-function fallback" ));
 	}
 
 	R_StudioSubmitMesh( ptricmds, pstudionorms, s, t, shellscale, 0 );
