@@ -890,6 +890,7 @@ extern convar_t r_viewmodel_heat;
 extern convar_t r_viewmodel_heat_range;
 extern convar_t r_viewmodel_heat_radius;
 extern convar_t r_viewmodel_heat_softness;
+extern convar_t r_viewmodel_heat_debug;
 extern convar_t r_shadows;
 extern convar_t r_shadowmap;
 extern convar_t r_shadowmap_size;
