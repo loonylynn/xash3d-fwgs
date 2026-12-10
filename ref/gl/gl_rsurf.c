@@ -3792,6 +3792,57 @@ was informed by ioquake3 Renderer2's GPL-2.0-or-later sun-shadow implementation;
 no ioquake3 source code is copied here.
 ================
 */
+static void R_BuildDirectionalShadowCascade(
+	float radius, int tileSize,
+	const vec3_t viewOrigin, const vec3_t lightDir,
+	const vec3_t right, const vec3_t up,
+	matrix4x4 lightView, matrix4x4 lightProjection,
+	matrix4x4 lightViewProjection, vec3_t eye )
+{
+	vec3_t center;
+	VectorCopy( viewOrigin, center );
+
+	// Stabilize each cascade independently at its own texel density.
+	const float texelWorldSize = ( radius * 2.0f ) / (float)tileSize;
+	const float lightX = DotProduct( center, right );
+	const float lightY = DotProduct( center, up );
+	const float snappedX = floorf( lightX / texelWorldSize + 0.5f ) * texelWorldSize;
+	const float snappedY = floorf( lightY / texelWorldSize + 0.5f ) * texelWorldSize;
+	for( int i = 0; i < 3; i++ )
+	{
+		center[i] += right[i] * ( snappedX - lightX );
+		center[i] += up[i] * ( snappedY - lightY );
+	}
+
+	VectorMA( center, -radius, lightDir, eye );
+	Matrix4x4_LoadIdentity( lightView );
+	for( int i = 0; i < 3; i++ )
+	{
+		lightView[0][i] = right[i];
+		lightView[1][i] = up[i];
+		lightView[2][i] = -lightDir[i];
+	}
+	lightView[0][3] = -DotProduct( right, eye );
+	lightView[1][3] = -DotProduct( up, eye );
+	lightView[2][3] = DotProduct( lightDir, eye );
+
+	Matrix4x4_CreateOrtho(
+		lightProjection,
+		-radius, radius, -radius, radius,
+		0.1f, radius * 2.0f );
+	Matrix4x4_Concat( lightViewProjection, lightProjection, lightView );
+}
+
+
+/*
+================
+R_RenderWorldShadowMap
+
+Render near and far directional cascades into one atlas, then apply them
+in one multiplicative receiver pass. Only eligible Studio and Alias entities
+cast; brush entities and static BSP surfaces remain non-casters.
+================
+*/
 void R_RenderWorldShadowMap( void )
 {
 #if XASH_GL_STATIC
@@ -3802,11 +3853,16 @@ void R_RenderWorldShadowMap( void )
 		!FBitSet( RI.rvp.flags, RF_DRAW_WORLD ) ||
 		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_DRAW_OVERVIEW | RF_ONLY_CLIENTDRAW ) )
 		return;
-	if( !GL2_SetShadowMapEffect( false, 0, NULL, 0.0f, 0.0f, 0.0f, 0 ))
+	if( !GL2_SetShadowMapEffect( false, 0, NULL, NULL, NULL, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0 ))
 		return;
 
-	const int size = bound( 128, Q_rint( r_shadowmap_size.value ), 4096 );
+	// r_shadowmap_size is the full atlas width. Each half-width tile is square.
+	const int size = bound( 512, Q_rint( r_shadowmap_size.value ), 4096 );
+	const int tileSize = size / 2;
 	const float radius = bound( 256.0f, r_shadowmap_distance.value, 8192.0f );
+	const float nearRadius = Q_max( 128.0f, radius * ( 1.0f / 3.0f ));
+	const float cascadeSplit = nearRadius * 0.75f;
+	const float cascadeBlend = nearRadius * 0.15f;
 	const int firstSurface = WORLDMODEL->firstmodelsurface;
 	const int endSurface = firstSurface + WORLDMODEL->nummodelsurfaces;
 	if( firstSurface < 0 || endSurface <= firstSurface || endSurface > WORLDMODEL->numsurfaces )
@@ -3830,54 +3886,39 @@ void R_RenderWorldShadowMap( void )
 	CrossProduct( right, lightDir, up );
 	VectorNormalize( up );
 
-	// Snap the shadow camera in light-space texel increments to reduce shimmer.
-	vec3_t center = Vec3( RI.rvp.vieworigin );
-	const float texelWorldSize = ( radius * 2.0f ) / (float)size;
-	float lightX = DotProduct( center, right );
-	float lightY = DotProduct( center, up );
-	float snappedX = floorf( lightX / texelWorldSize + 0.5f ) * texelWorldSize;
-	float snappedY = floorf( lightY / texelWorldSize + 0.5f ) * texelWorldSize;
-	for( int i = 0; i < 3; i++ )
-	{
-		center[i] += right[i] * ( snappedX - lightX );
-		center[i] += up[i] * ( snappedY - lightY );
-	}
-
-	vec3_t eye;
-	VectorMA( center, -radius, lightDir, eye );
-
-	matrix4x4 lightView, lightProjection, lightViewProjection;
-	Matrix4x4_LoadIdentity( lightView );
-	for( int i = 0; i < 3; i++ )
-	{
-		lightView[0][i] = right[i];
-		lightView[1][i] = up[i];
-		lightView[2][i] = -lightDir[i];
-	}
-	lightView[0][3] = -DotProduct( right, eye );
-	lightView[1][3] = -DotProduct( up, eye );
-	lightView[2][3] = DotProduct( lightDir, eye );
-
-	Matrix4x4_CreateOrtho(
-		lightProjection,
-		-radius, radius, -radius, radius,
-		0.1f, radius * 2.0f );
-	Matrix4x4_Concat( lightViewProjection, lightProjection, lightView );
+	vec3_t shadowOrigin = Vec3( RI.rvp.vieworigin );
+	vec3_t nearEye, farEye;
+	matrix4x4 nearView, nearProjection, nearViewProjection;
+	matrix4x4 farView, farProjection, farViewProjection;
+	R_BuildDirectionalShadowCascade(
+		nearRadius, tileSize, shadowOrigin, lightDir, right, up,
+		nearView, nearProjection, nearViewProjection, nearEye );
+	R_BuildDirectionalShadowCascade(
+		radius, tileSize, shadowOrigin, lightDir, right, up,
+		farView, farProjection, farViewProjection, farEye );
 
 	if( !GL_BeginShadowMap( size ))
 		return;
 
-	// Eligible Studio and Alias entities cast. Brush entities and static BSP surfaces
-	// are excluded from the depth pass.
-	R_DrawEntityShadowCasters( lightView, lightProjection, eye, radius );
+	// Tile 0: high-resolution near cascade.
+	R_DrawEntityShadowCasters( nearView, nearProjection, nearEye, nearRadius );
+
+	// Tile 1: broad-coverage far cascade.
+	if( !GL_SetShadowMapCascade( 1, size ))
+	{
+		GL_EndShadowMap();
+		return;
+	}
+	R_DrawEntityShadowCasters( farView, farProjection, farEye, radius );
 
 	GL_EndShadowMap();
 
-	float shadowMatrix[16];
-	Matrix4x4_ToArrayFloatGL( lightViewProjection, shadowMatrix );
+	float nearShadowMatrix[16], farShadowMatrix[16];
+	Matrix4x4_ToArrayFloatGL( nearViewProjection, nearShadowMatrix );
+	Matrix4x4_ToArrayFloatGL( farViewProjection, farShadowMatrix );
 	if( !GL2_SetShadowMapEffect(
-		true, GL_GetShadowMapTexture(), shadowMatrix,
-		r_shadowmap_strength.value, r_shadowmap_bias.value,
+		true, GL_GetShadowMapTexture(), nearShadowMatrix, farShadowMatrix, shadowOrigin,
+		cascadeSplit, cascadeBlend, r_shadowmap_strength.value, r_shadowmap_bias.value,
 		r_shadowmap_softness.value, size ))
 		return;
 
@@ -3923,7 +3964,7 @@ void R_RenderWorldShadowMap( void )
 		}
 	}
 
-	GL2_SetShadowMapEffect( false, 0, NULL, 0.0f, 0.0f, 0.0f, size );
+	GL2_SetShadowMapEffect( false, 0, NULL, NULL, NULL, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, size );
 	pglBlendFunc( oldBlendSrc, oldBlendDst );
 	if( oldBlend ) pglEnable( GL_BLEND ); else pglDisable( GL_BLEND );
 	if( oldAlphaTest ) pglEnable( GL_ALPHA_TEST ); else pglDisable( GL_ALPHA_TEST );
