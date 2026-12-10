@@ -44,9 +44,6 @@
 "out vec3 vShadowWorldPosition;\n"
 "#endif\n"
 
-"#if FEAT_VIEWMODEL_HEAT\n"
-"out vec3 vHeatPosition;\n"
-"#endif\n"
 "\n"
 "uniform mat4 uMVP;\n"
 "\n"
@@ -61,9 +58,6 @@
 
 "#if FEAT_FOG\n"
 "vFogPosition = (uModelView * vec4(inPosition,1.0)).xyz;\n"
-"#endif\n"
-"#if FEAT_VIEWMODEL_HEAT\n"
-"vHeatPosition = inPosition;\n"
 "#endif\n"
 "#if ATTR_COLOR\n"
 "vColor = inColor;\n"
