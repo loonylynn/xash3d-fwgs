@@ -148,7 +148,7 @@ CVAR_DEFINE_AUTO( r_viewmodel_heat, "1", FCVAR_GLCONFIG, "draw a procedural muzz
 CVAR_DEFINE_AUTO( r_viewmodel_heat_range, "0.82", FCVAR_GLCONFIG, "maximum fraction of the viewmodel depth reached by weapon heat" );
 CVAR_DEFINE_AUTO( r_viewmodel_heat_radius, "1.35", FCVAR_GLCONFIG, "weapon heat field radial radius multiplier" );
 CVAR_DEFINE_AUTO( r_viewmodel_heat_softness, "0.12", FCVAR_GLCONFIG, "weapon heat field end-fade width as a fraction of viewmodel depth" );
-CVAR_DEFINE_AUTO( r_viewmodel_heat_debug, "0", 0, "force a full-viewmodel heat overlay to diagnose the studio heat render path" );
+CVAR_DEFINE_AUTO( r_viewmodel_heat_debug, "0", 0, "1=solid viewmodel diagnostic; 2=real heat data with CPU gradient fallback" );
 static cvar_t			*cl_righthand = NULL;
 
 static r_studio_interface_t	*pStudioDraw;
@@ -165,6 +165,9 @@ typedef struct studio_heat_field_s
 
 static qboolean g_studioHeatFallbackActive = false;
 static studio_heat_field_t g_studioHeatField;
+static int g_studioHeatDebugLastStateFrame = -1;
+static int g_studioHeatDebugLastFieldFrame = -1;
+static int g_studioHeatDebugLastRejectFrame = -1;
 
 /* The client DLL owns authoritative RagdollPose snapshots and their freshness. */
 qboolean R_StudioHasClientRagdollPose( const cl_entity_t *entity )
@@ -5647,11 +5650,29 @@ static qboolean R_StudioBuildViewModelHeatField( studio_heat_field_t *field )
 	float maxDistance = 0.0f, fallbackRadius = 0.0f, nearMuzzleRadius = 0.0f;
 	int nearMuzzleVertices = 0;
 
-	const qboolean debugHeat = r_viewmodel_heat_debug.value > 0.0f;
+	const int debugMode = (int)r_viewmodel_heat_debug.value;
+	const qboolean debugHeat = debugMode == 1;
+	const qboolean traceHeat = debugMode >= 2;
 	const qboolean isViewModel = RI.currententity &&
 		( RI.currententity == tr.viewent ||
-		  ( debugHeat && tr.viewent &&
+		  ( debugMode > 0 && tr.viewent &&
 			RI.currententity->index == tr.viewent->index ));
+
+	if( traceHeat && RI.currententity && g_studioHeatDebugLastStateFrame != tr.realframecount )
+	{
+		g_studioHeatDebugLastStateFrame = tr.realframecount;
+		gEngfuncs.Con_Printf(
+			"[Viewmodel heat] state: entity=%d viewentity=%d sameptr=%d marker=0x%04x heat=%.3f resume=%.3f rendermode=%d enabled=%.0f attachments=%d\n",
+			RI.currententity->index,
+			tr.viewent ? tr.viewent->index : -1,
+			RI.currententity == tr.viewent,
+			RI.currententity->curstate.iuser1,
+			RI.currententity->curstate.fuser1,
+			RI.currententity->curstate.fuser2,
+			RI.currententity->curstate.rendermode,
+			r_viewmodel_heat.value,
+			m_pStudioHeader ? m_pStudioHeader->numattachments : -1 );
+	}
 
 	if( !field || !RI.currententity || !m_pStudioHeader || !m_pSubModel )
 		return false;
@@ -5746,7 +5767,16 @@ static qboolean R_StudioBuildViewModelHeatField( studio_heat_field_t *field )
 			fallbackRadius = radialDistance;
 	}
 	if( maxDistance <= 0.5f )
+	{
+		if( traceHeat && g_studioHeatDebugLastRejectFrame != tr.realframecount )
+		{
+			g_studioHeatDebugLastRejectFrame = tr.realframecount;
+			gEngfuncs.Con_Printf(
+				"[Viewmodel heat] rejected: model depth %.3f is too short; attachment count=%d\n",
+				maxDistance, m_pStudioHeader->numattachments );
+		}
 		return false;
+	}
 
 	/* Measure the barrel cross-section from posed vertices close to the muzzle. */
 	const float nearMuzzleLimit = maxDistance * 0.22f;
@@ -5787,12 +5817,23 @@ static qboolean R_StudioBuildViewModelHeatField( studio_heat_field_t *field )
 		field->color[channel] = heatStops[segment][channel] +
 			( heatStops[segment + 1][channel] - heatStops[segment][channel] ) * fraction;
 	field->color[3] = 0.68f * sqrtf( progress );
+
+	if( traceHeat && g_studioHeatDebugLastFieldFrame != tr.realframecount )
+	{
+		g_studioHeatDebugLastFieldFrame = tr.realframecount;
+		gEngfuncs.Con_Printf(
+			"[Viewmodel heat] field: origin=(%.2f %.2f %.2f) axis=(%.3f %.3f %.3f) depth=%.2f spread=%.2f radius=%.2f fade=%.2f opacity=%.3f nearverts=%d\n",
+			field->origin[0], field->origin[1], field->origin[2],
+			field->axis[0], field->axis[1], field->axis[2],
+			maxDistance, field->params[0], field->params[1], field->params[2],
+			field->color[3], nearMuzzleVertices );
+	}
 	return true;
 }
 
 static void R_StudioHeatVertexColor( const float position[3], byte color[4] )
 {
-	if( r_viewmodel_heat_debug.value > 0.0f )
+	if( (int)r_viewmodel_heat_debug.value == 1 )
 	{
 		/* A constant fallback tint removes all heat-field math from the test. */
 		color[0] = 255;
@@ -5830,7 +5871,9 @@ static void R_StudioDrawHeatOverlay(
 {
 	studio_heat_field_t field;
 	qboolean shaderHeat = false;
-	const qboolean debugHeat = r_viewmodel_heat_debug.value > 0.0f;
+	const int debugMode = (int)r_viewmodel_heat_debug.value;
+	const qboolean debugHeat = debugMode == 1;
+	const qboolean traceHeat = debugMode >= 2;
 	const qboolean masked = FBitSet( g_nFaceFlags, STUDIO_NF_MASKED );
 
 	if( FBitSet( g_nFaceFlags, STUDIO_NF_ADDITIVE ) ||
@@ -5844,17 +5887,14 @@ static void R_StudioDrawHeatOverlay(
 	 * illuminating transparent pixels.
 	 */
 	R_StudioSetupSkin( m_pStudioHeader, baseTextureIndex );
-	if( debugHeat )
+	if( debugHeat || traceHeat )
 	{
-		/*
-		 * Use white and ignore alpha cutouts so the diagnostic proves whether
-		 * the studio mesh can display an additive vertex-color overlay at all.
-		 */
+		/* Use white so the diagnostic tests the heat field, not the skin texture. */
 		GL_Bind( XASH_TEXTURE0, tr.whiteTexture );
 		pglDisable( GL_ALPHA_TEST );
 	}
 	pglTexEnvf( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
-	if( masked && !debugHeat )
+	if( masked && !debugHeat && !traceHeat )
 	{
 		/* Keep transparent texels out without clipping low-intensity heat. */
 		pglAlphaFunc( GL_GREATER, 0.001f );
@@ -5874,7 +5914,8 @@ static void R_StudioDrawHeatOverlay(
 	}
 
 #if !XASH_GL_STATIC
-	if( !debugHeat )
+	/* Mode 2 intentionally forces the CPU fallback with the real heat field. */
+	if( !debugHeat && !traceHeat )
 		shaderHeat = GL2_SetViewmodelHeatEffect(
 			true, field.origin, field.axis, field.params, field.color );
 #endif
@@ -5884,13 +5925,17 @@ static void R_StudioDrawHeatOverlay(
 		g_studioHeatFallbackActive = true;
 	}
 
-	if( r_viewmodel_heat_debug.value > 0.0f && ( tr.realframecount % 120 ) == 0 )
+	if( debugHeat && ( tr.realframecount % 120 ) == 0 )
 	{
 		gEngfuncs.Con_Printf(
-			"[Viewmodel heat test] overlay reached: entity=%d path=%s\n",
-			RI.currententity->index,
-			debugHeat ? "forced constant-color fallback" :
-				( shaderHeat ? "GL2 shader" : "fixed-function fallback" ));
+			"[Viewmodel heat test] solid diagnostic overlay: entity=%d\n",
+			RI.currententity->index );
+	}
+	else if( traceHeat && ( tr.realframecount % 120 ) == 0 )
+	{
+		gEngfuncs.Con_Printf(
+			"[Viewmodel heat test] real heat field using %s\n",
+			shaderHeat ? "GL2 shader" : "forced CPU gradient fallback" );
 	}
 
 	R_StudioSubmitMesh( ptricmds, pstudionorms, s, t, shellscale, 0 );
