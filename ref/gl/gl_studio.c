@@ -5642,7 +5642,7 @@ static qboolean R_StudioBuildViewModelHeatField( studio_heat_field_t *field )
 		{ 1.00f, 0.68f, 0.10f },  /* yellow */
 		{ 1.00f, 0.96f, 0.72f }   /* hot white */
 	};
-	float heat, restartThreshold, progress;
+	float heat, progress;
 	float maxDistance = 0.0f, fallbackRadius = 0.0f, nearMuzzleRadius = 0.0f;
 	int nearMuzzleVertices = 0;
 
@@ -5654,14 +5654,15 @@ static qboolean R_StudioBuildViewModelHeatField( studio_heat_field_t *field )
 		return false;
 
 	heat = Q_min( 1.0f, Q_max( 0.0f, RI.currententity->curstate.fuser1 ));
-	restartThreshold = Q_min( 0.99f, Q_max( 0.0f, RI.currententity->curstate.fuser2 ));
-	if( heat <= restartThreshold )
+	if( heat <= 0.001f )
 		return false;
 
-	progress = ( heat - restartThreshold ) / ( 1.0f - restartThreshold );
-	progress = Q_min( 1.0f, Q_max( 0.0f, progress ));
-	if( progress <= 0.0001f )
-		return false;
+	/*
+	 * Visual intensity follows accumulated heat from the first shot. The
+	 * gameplay restart threshold is deliberately not used here: it controls
+	 * when firing resumes, not when the barrel starts glowing.
+	 */
+	progress = Q_min( 1.0f, Q_max( 0.0f, heat ));
 
 	/* The view direction gives a stable muzzle-to-receiver axis in posed space. */
 	VectorScale( RI.vforward, -1.0f, field->axis );
@@ -5754,7 +5755,7 @@ static qboolean R_StudioBuildViewModelHeatField( studio_heat_field_t *field )
 	for( int channel = 0; channel < 3; ++channel )
 		field->color[channel] = heatStops[segment][channel] +
 			( heatStops[segment + 1][channel] - heatStops[segment][channel] ) * fraction;
-	field->color[3] = 0.78f * progress;
+	field->color[3] = 0.68f * sqrtf( progress );
 	return true;
 }
 
