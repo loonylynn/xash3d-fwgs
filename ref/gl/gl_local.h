@@ -377,6 +377,7 @@ void R_ClearDecals( void );
 void GL_CheckRenderTargets( void );
 void GL_FreeRenderTargets( void );
 qboolean GL_BeginShadowMap( int size );
+qboolean GL_SetShadowMapCascade( int cascade, int atlasSize );
 void GL_EndShadowMap( void );
 GLuint GL_GetShadowMapTexture( void );
 void GL_FreeShadowMap( void );
@@ -396,6 +397,7 @@ void GL_PresentScreenTarget( void );
 static inline void GL_CheckRenderTargets( void ) { }
 static inline void GL_FreeRenderTargets( void ) { }
 static inline qboolean GL_BeginShadowMap( int size ) { (void)size; return false; }
+static inline qboolean GL_SetShadowMapCascade( int cascade, int atlasSize ) { (void)cascade; (void)atlasSize; return false; }
 static inline void GL_EndShadowMap( void ) { }
 static inline GLuint GL_GetShadowMapTexture( void ) { return 0; }
 static inline void GL_FreeShadowMap( void ) { }
