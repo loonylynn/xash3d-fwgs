@@ -5619,6 +5619,102 @@ static void R_StudioSubmitMesh( short *ptricmds, vec3_t *pstudionorms, float s, 
 	}
 }
 
+static int R_StudioGetHeatTexture( studiohdr_t *header, int textureIndex )
+{
+	if( !header || textureIndex < 0 || textureIndex >= header->numtextures )
+		return 0;
+
+	for( int i = 0; i < MAX_STUDIO_HEAT_TEXTURES; ++i )
+	{
+		if( g_studioHeatTextures[i].header == header &&
+			g_studioHeatTextures[i].textureIndex == textureIndex )
+			return g_studioHeatTextures[i].texture;
+	}
+
+	return 0;
+}
+
+static qboolean R_StudioGetHeatOverlayColor( byte color[4] )
+{
+	static const float heatStops[5][3] =
+	{
+		{ 0.78f, 0.015f, 0.002f }, // deep red
+		{ 1.00f, 0.075f, 0.002f }, // red-orange
+		{ 1.00f, 0.30f, 0.008f }, // orange
+		{ 1.00f, 0.68f, 0.10f },  // yellow
+		{ 1.00f, 0.96f, 0.72f }   // hot white
+	};
+	float heat, restartThreshold, fade;
+	int segment;
+
+	if( !r_viewmodel_heat.value || !RI.currententity ||
+		RI.currententity != tr.viewent ||
+		RI.currententity->curstate.iuser1 != VIEWMODEL_HEAT_STATE_MARKER )
+		return false;
+
+	heat = Q_min( 1.0f, Q_max( 0.0f, RI.currententity->curstate.fuser1 ));
+	restartThreshold = Q_min( 0.99f, Q_max( 0.0f, RI.currententity->curstate.fuser2 ));
+
+	// The overlay reaches zero at the exact same heat threshold that unlocks
+	// the weapon, so its opacity never jumps back when firing becomes available.
+	if( heat <= restartThreshold )
+		return false;
+
+	fade = ( heat - restartThreshold ) / ( 1.0f - restartThreshold );
+	fade = Q_min( 0.78f, Q_max( 0.0f, fade * 0.78f ));
+
+	segment = (int)( heat * 4.0f );
+	if( segment > 3 )
+		segment = 3;
+
+	const float fraction = heat * 4.0f - segment;
+	for( int channel = 0; channel < 3; ++channel )
+	{
+		const float value = heatStops[segment][channel] +
+			( heatStops[segment + 1][channel] - heatStops[segment][channel] ) * fraction;
+		color[channel] = (byte)( Q_min( 1.0f, Q_max( 0.0f, value )) * 255.0f + 0.5f );
+	}
+
+	color[3] = (byte)( fade * 255.0f + 0.5f );
+	return color[3] > 0;
+}
+
+static void R_StudioDrawHeatOverlay(
+	int heatTexture, int baseTextureIndex,
+	short *ptricmds, vec3_t *pstudionorms,
+	float s, float t, float shellscale )
+{
+	byte color[4];
+
+	if( !heatTexture ||
+		FBitSet( g_nFaceFlags, STUDIO_NF_CHROME | STUDIO_NF_ADDITIVE ) ||
+		!R_StudioGetHeatOverlayColor( color ))
+		return;
+
+	memcpy( g_studioHeatOverlayColor, color, sizeof( g_studioHeatOverlayColor ));
+	g_studioHeatOverlayActive = true;
+
+	// The mask's alpha channel selects where heat is visible. Additive
+	// blending makes the ramp look emissive while leaving the base material
+	// and its normal studio lighting untouched.
+	GL_Bind( XASH_TEXTURE0, heatTexture );
+	pglTexEnvf( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
+	pglBlendFunc( GL_SRC_ALPHA, GL_ONE );
+	pglDepthMask( GL_FALSE );
+	pglEnable( GL_BLEND );
+
+	R_StudioSubmitMesh( ptricmds, pstudionorms, s, t, shellscale, 0 );
+
+	g_studioHeatOverlayActive = false;
+	pglDepthMask( GL_TRUE );
+	pglDisable( GL_BLEND );
+	pglBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
+	pglTexEnvf( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
+
+	// Restore the diffuse/remapped texture before the next studio operation.
+	R_StudioSetupSkin( m_pStudioHeader, baseTextureIndex );
+}
+
 /*
 ===============
 R_StudioDrawPoints
@@ -5823,6 +5919,16 @@ static void R_StudioDrawPoints( void )
 		R_StudioSetupSkin( m_pStudioHeader, pskinref[pmesh->skinref] );
 
 		R_StudioSubmitMesh( ptricmds, pstudionorms, s, t, shellscale, 0 );
+
+		if( RI.currententity == tr.viewent &&
+			!FBitSet( g_nFaceFlags, STUDIO_NF_CHROME | STUDIO_NF_ADDITIVE ))
+		{
+			const int textureIndex = pskinref[pmesh->skinref];
+			const int heatTexture = R_StudioGetHeatTexture( m_pStudioHeader, textureIndex );
+			R_StudioDrawHeatOverlay(
+				heatTexture, textureIndex,
+				ptricmds, pstudionorms, s, t, shellscale );
+		}
 
 		if( FBitSet( g_nFaceFlags, STUDIO_NF_MASKED ))
 		{
