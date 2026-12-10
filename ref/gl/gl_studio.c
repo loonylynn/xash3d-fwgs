@@ -5835,7 +5835,7 @@ static void R_StudioHeatVertexColor( const float position[3], byte color[4] )
 {
 	if( (int)r_viewmodel_heat_debug.value == 1 )
 	{
-		/* A constant fallback tint removes all heat-field math from the test. */
+		/* A constant solid tint removes all heat-field math from the diagnostic. */
 		color[0] = 255;
 		color[1] = 14;
 		color[2] = 0;
