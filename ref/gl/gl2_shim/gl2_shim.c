@@ -81,6 +81,10 @@ typedef struct
 	GLint uBloomOffset;
 	GLint uShadowMap;
 	GLint uShadowMatrix;
+	GLint uShadowMatrixFar;
+	GLint uShadowOrigin;
+	GLint uShadowSplitDistance;
+	GLint uShadowBlendDistance;
 	GLint uShadowStrength;
 	GLint uShadowBias;
 	GLint uShadowTexelSize;
@@ -127,6 +131,10 @@ static struct
 	GLfloat bloom_offset[2];
 	qboolean shadow_map;
 	GLfloat shadow_map_matrix[16];
+	GLfloat shadow_map_matrix_far[16];
+	GLfloat shadow_map_origin[3];
+	GLfloat shadow_map_split_distance;
+	GLfloat shadow_map_blend_distance;
 	GLfloat shadow_map_strength;
 	GLfloat shadow_map_bias;
 	GLfloat shadow_map_filter_radius;
@@ -417,6 +425,10 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	prog->uBloomOffset = pglGetUniformLocationARB( glprog, "uBloomOffset" );
 	prog->uShadowMap = pglGetUniformLocationARB( glprog, "uShadowMap" );
 	prog->uShadowMatrix = pglGetUniformLocationARB( glprog, "uShadowMatrix" );
+	prog->uShadowMatrixFar = pglGetUniformLocationARB( glprog, "uShadowMatrixFar" );
+	prog->uShadowOrigin = pglGetUniformLocationARB( glprog, "uShadowOrigin" );
+	prog->uShadowSplitDistance = pglGetUniformLocationARB( glprog, "uShadowSplitDistance" );
+	prog->uShadowBlendDistance = pglGetUniformLocationARB( glprog, "uShadowBlendDistance" );
 	prog->uShadowStrength = pglGetUniformLocationARB( glprog, "uShadowStrength" );
 	prog->uShadowBias = pglGetUniformLocationARB( glprog, "uShadowBias" );
 	prog->uShadowTexelSize = pglGetUniformLocationARB( glprog, "uShadowTexelSize" );
@@ -530,6 +542,14 @@ static gl2wrap_prog_t *GL2_SetProg( const GLuint flags )
 		{
 			if( prog->uShadowMatrix >= 0 )
 				pglUniformMatrix4fvARB( prog->uShadowMatrix, 1, false, gl2wrap.shadow_map_matrix );
+			if( prog->uShadowMatrixFar >= 0 )
+				pglUniformMatrix4fvARB( prog->uShadowMatrixFar, 1, false, gl2wrap.shadow_map_matrix_far );
+			if( prog->uShadowOrigin >= 0 )
+				pglUniform3fvARB( prog->uShadowOrigin, 1, gl2wrap.shadow_map_origin );
+			if( prog->uShadowSplitDistance >= 0 )
+				pglUniform1fARB( prog->uShadowSplitDistance, gl2wrap.shadow_map_split_distance );
+			if( prog->uShadowBlendDistance >= 0 )
+				pglUniform1fARB( prog->uShadowBlendDistance, gl2wrap.shadow_map_blend_distance );
 			if( prog->uShadowStrength >= 0 )
 				pglUniform1fARB( prog->uShadowStrength, gl2wrap.shadow_map_strength );
 			if( prog->uShadowBias >= 0 )
@@ -1190,7 +1210,7 @@ Temporarily enable depth-map sampling for the world receiver pass.
 The matrix is in OpenGL column-major order.
 ================
 */
-qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float matrix[16], float strength, float bias, float filterRadius, int size )
+qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float nearMatrix[16], const float farMatrix[16], const float viewOrigin[3], float splitDistance, float blendDistance, float strength, float bias, float filterRadius, int atlasSize )
 {
 	if( !gl2wrap_init )
 		return false;
@@ -1199,17 +1219,21 @@ qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float m
 
 	if( enabled )
 	{
-		if( !texture || !matrix || glConfig.max_teximage_units < 3 ||
+		if( !texture || !nearMatrix || !farMatrix || !viewOrigin || glConfig.max_teximage_units < 3 ||
 			!GL2_GetProg( BIT( GL2_ATTR_POS ) | BIT( GL2_FLAG_SHADOW_MAP )))
 			return false;
 
 		gl2wrap.shadow_map = true;
-		memcpy( gl2wrap.shadow_map_matrix, matrix, sizeof( gl2wrap.shadow_map_matrix ));
+		memcpy( gl2wrap.shadow_map_matrix, nearMatrix, sizeof( gl2wrap.shadow_map_matrix ));
+		memcpy( gl2wrap.shadow_map_matrix_far, farMatrix, sizeof( gl2wrap.shadow_map_matrix_far ));
+		memcpy( gl2wrap.shadow_map_origin, viewOrigin, sizeof( gl2wrap.shadow_map_origin ));
+		gl2wrap.shadow_map_split_distance = bound( 0.0f, splitDistance, 8192.0f );
+		gl2wrap.shadow_map_blend_distance = bound( 0.0f, blendDistance, 8192.0f );
 		gl2wrap.shadow_map_strength = bound( 0.0f, strength, 1.0f );
 		gl2wrap.shadow_map_bias = bound( 0.00001f, bias, 0.02f );
 		gl2wrap.shadow_map_filter_radius = bound( 0.0f, filterRadius, 4.0f );
-		gl2wrap.shadow_map_texel_size[0] = gl2wrap.shadow_map_texel_size[1] =
-			1.0f / (float)Q_max( size, 1 );
+		gl2wrap.shadow_map_texel_size[0] = 1.0f / (float)Q_max( atlasSize, 1 );
+		gl2wrap.shadow_map_texel_size[1] = 2.0f / (float)Q_max( atlasSize, 1 );
 
 		const int previousTMU = glState.activeTMU;
 		GL_SelectTexture( XASH_TEXTURE0 + 2 );
