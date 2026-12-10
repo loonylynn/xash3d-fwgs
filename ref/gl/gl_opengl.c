@@ -26,7 +26,7 @@ CVAR_DEFINE_AUTO( gl_overbright, "1", FCVAR_GLCONFIG, "overbrights" );
 CVAR_DEFINE_AUTO( gl_fog, "1", FCVAR_GLCONFIG, "allow for rendering fog using built-in OpenGL fog implementation" );
 CVAR_DEFINE_AUTO( gl_litwater_force, "0", FCVAR_GLCONFIG, "force enable lightmapped water, even if support not declared in the map" );
 CVAR_DEFINE_AUTO( r_lighting_ambient, "0.3", FCVAR_GLCONFIG, "map ambient lighting scale" );
-CVAR_DEFINE_AUTO( r_shadowmap, "0", FCVAR_GLCONFIG, "enable experimental directional BSP shadow mapping" );
+CVAR_DEFINE_AUTO( r_shadowmap, "0", FCVAR_GLCONFIG, "enable experimental cascaded directional shadows for entity casters" );
 CVAR_DEFINE_AUTO( r_shadowmap_size, "2048", FCVAR_GLCONFIG, "directional shadow-map atlas width; two square cascades, 512 to 4096" );
 CVAR_DEFINE_AUTO( r_shadowmap_distance, "1536", FCVAR_GLCONFIG, "directional shadow-map radius around the view (world units)" );
 CVAR_DEFINE_AUTO( r_shadowmap_strength, "0.55", FCVAR_GLCONFIG, "shadow darkness (0 to 1)" );
