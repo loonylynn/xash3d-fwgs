@@ -148,6 +148,7 @@ CVAR_DEFINE_AUTO( r_viewmodel_heat, "1", FCVAR_GLCONFIG, "draw a procedural muzz
 CVAR_DEFINE_AUTO( r_viewmodel_heat_range, "0.82", FCVAR_GLCONFIG, "maximum fraction of the viewmodel depth reached by weapon heat" );
 CVAR_DEFINE_AUTO( r_viewmodel_heat_radius, "1.35", FCVAR_GLCONFIG, "weapon heat field radial radius multiplier" );
 CVAR_DEFINE_AUTO( r_viewmodel_heat_softness, "0.12", FCVAR_GLCONFIG, "weapon heat field end-fade width as a fraction of viewmodel depth" );
+CVAR_DEFINE_AUTO( r_viewmodel_heat_debug, "0", 0, "force a full-viewmodel heat overlay to diagnose the studio heat render path" );
 static cvar_t			*cl_righthand = NULL;
 
 static r_studio_interface_t	*pStudioDraw;
@@ -5646,13 +5647,43 @@ static qboolean R_StudioBuildViewModelHeatField( studio_heat_field_t *field )
 	float maxDistance = 0.0f, fallbackRadius = 0.0f, nearMuzzleRadius = 0.0f;
 	int nearMuzzleVertices = 0;
 
-	if( !field || !r_viewmodel_heat.value || !RI.currententity ||
-		RI.currententity != tr.viewent ||
-		RI.currententity->curstate.rendermode != kRenderNormal ||
-		RI.currententity->curstate.iuser1 != VIEWMODEL_HEAT_STATE_MARKER ||
-		!m_pStudioHeader || !m_pSubModel )
+	const qboolean debugHeat = r_viewmodel_heat_debug.value > 0.0f;
+	const qboolean isViewModel = RI.currententity &&
+		( RI.currententity == tr.viewent ||
+		  ( debugHeat && tr.viewent &&
+			RI.currententity->index == tr.viewent->index ));
+
+	if( !field || !RI.currententity || !m_pStudioHeader || !m_pSubModel )
 		return false;
 
+	/*
+	 * Diagnostic override: paint the complete first-person studio model with
+	 * an unmistakable red-orange overlay. This bypasses the SDK heat marker
+	 * and muzzle geometry, isolating the renderer draw/shader path.
+	 */
+	if( debugHeat )
+	{
+		VectorMA( RI.rvp.vieworigin, 8192.0f, RI.vforward, field->origin );
+		VectorScale( RI.vforward, -1.0f, field->axis );
+		float axisLength = sqrtf( DotProduct( field->axis, field->axis ));
+		if( axisLength <= 0.0001f )
+			return false;
+		VectorScale( field->axis, 1.0f / axisLength, field->axis );
+		field->params[0] = 16384.0f;
+		field->params[1] = 16384.0f;
+		field->params[2] = 8192.0f;
+		field->params[3] = 0.0f;
+		field->color[0] = 1.0f;
+		field->color[1] = 0.055f;
+		field->color[2] = 0.002f;
+		field->color[3] = 0.90f;
+		return true;
+	}
+
+	if( !r_viewmodel_heat.value || !isViewModel ||
+		RI.currententity->curstate.rendermode != kRenderNormal ||
+		RI.currententity->curstate.iuser1 != VIEWMODEL_HEAT_STATE_MARKER )
+		return false;
 	heat = Q_min( 1.0f, Q_max( 0.0f, RI.currententity->curstate.fuser1 ));
 	if( heat <= 0.001f )
 		return false;
@@ -5822,6 +5853,14 @@ static void R_StudioDrawHeatOverlay(
 	{
 		g_studioHeatField = field;
 		g_studioHeatFallbackActive = true;
+	}
+
+	if( r_viewmodel_heat_debug.value > 0.0f && ( tr.realframecount % 120 ) == 0 )
+	{
+		gEngfuncs.Con_Printf(
+			"[Viewmodel heat test] overlay reached: entity=%d path=%s\\n",
+			RI.currententity->index,
+			shaderHeat ? "GL2 shader" : "fixed-function fallback" );
 	}
 
 	R_StudioSubmitMesh( ptricmds, pstudionorms, s, t, shellscale, 0 );
@@ -6124,7 +6163,9 @@ static void R_StudioDrawPoints( void )
 			R_AllowFog( true );
 		}
 
-		if( RI.currententity == tr.viewent &&
+		if(( RI.currententity == tr.viewent ||
+			( r_viewmodel_heat_debug.value > 0.0f && tr.viewent &&
+			  RI.currententity->index == tr.viewent->index )) &&
 			!FBitSet( g_nFaceFlags, STUDIO_NF_CHROME | STUDIO_NF_ADDITIVE ))
 		{
 			const int textureIndex = pskinref[pmesh->skinref];
