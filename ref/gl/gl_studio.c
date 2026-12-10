@@ -5923,7 +5923,7 @@ static void R_StudioDrawHeatOverlay(
 	}
 
 #if !XASH_GL_STATIC
-	/* Mode 2 intentionally forces the CPU fallback with the real heat field. */
+	/* Keep the proven CPU gradient as the normal renderer path; shader modes are opt-in tests. */
 	if( !debugHeat && !forceCpuHeat )
 		shaderHeat = GL2_SetViewmodelHeatEffect(
 			true, field.origin, field.axis, field.params, field.color );
