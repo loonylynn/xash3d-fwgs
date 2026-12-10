@@ -144,9 +144,24 @@ CVAR_DEFINE_AUTO( r_studio_specular, "0", FCVAR_GLCONFIG, "enable per-vertex stu
 CVAR_DEFINE_AUTO( r_studio_specular_strength, "0.15", FCVAR_GLCONFIG, "strength of studio specular highlights" );
 CVAR_DEFINE_AUTO( r_studio_specular_power, "24", FCVAR_GLCONFIG, "gloss exponent for studio specular highlights" );
 CVAR_DEFINE_AUTO( r_studio_specular_dlights, "1", FCVAR_GLCONFIG, "include local dynamic lights in studio specular highlights" );
+CVAR_DEFINE_AUTO( r_viewmodel_heat, "1", FCVAR_GLCONFIG, "draw the active weapon's masked heat gradient on its first-person viewmodel" );
 static cvar_t			*cl_righthand = NULL;
 
 static r_studio_interface_t	*pStudioDraw;
+
+#define MAX_STUDIO_HEAT_TEXTURES 512
+#define VIEWMODEL_HEAT_STATE_MARKER 0x4854
+
+typedef struct
+{
+	studiohdr_t *header;
+	int textureIndex;
+	int texture;
+} studio_heat_texture_t;
+
+static studio_heat_texture_t g_studioHeatTextures[MAX_STUDIO_HEAT_TEXTURES];
+static qboolean g_studioHeatOverlayActive = false;
+static byte g_studioHeatOverlayColor[4] = { 255, 64, 8, 0 };
 
 /* The client DLL owns authoritative RagdollPose snapshots and their freshness. */
 qboolean R_StudioHasClientRagdollPose( const cl_entity_t *entity )
@@ -5077,6 +5092,12 @@ static void R_StudioApplyDynamicSpecular( byte *color, int vertexIndex, int norm
 
 static void R_StudioSetColorArray( short *ptricmds, vec3_t *pstudionorms, byte *color )
 {
+	if( g_studioHeatOverlayActive )
+	{
+		memcpy( color, g_studioHeatOverlayColor, sizeof( g_studioHeatOverlayColor ));
+		return;
+	}
+
 	const int vertexIndex = ptricmds[0];
 	const int normalIndex = ptricmds[1];
 	vec3_t lightColor;
@@ -7089,7 +7110,7 @@ R_StudioLoadTexture
 load model texture with unique name
 ====================
 */
-static void R_StudioLoadTexture( model_t *mod, studiohdr_t *phdr, mstudiotexture_t *ptexture )
+static void R_StudioLoadTexture( model_t *mod, studiohdr_t *phdr, mstudiotexture_t *ptexture, int textureIndex )
 {
 	int		flags = 0;
 	char		texname[128], name[128], mdlname[128];
@@ -7186,6 +7207,41 @@ static void R_StudioLoadTexture( model_t *mod, studiohdr_t *phdr, mstudiotexture
 		// duplicate texnum for easy acess
 		tx->gl_texturenum = ptexture->index;
 	}
+
+	// Optional alpha mask for the viewmodel's heat pass. It uses the same UV
+	// layout as this studio texture and is loaded through the material VFS.
+	if( Mod_AllowMaterials() && !FBitSet( ptexture->flags, STUDIO_NF_COLORMAP ) )
+	{
+		int cacheSlot = -1;
+		for( int i = 0; i < MAX_STUDIO_HEAT_TEXTURES; ++i )
+		{
+			if( g_studioHeatTextures[i].header == phdr &&
+				g_studioHeatTextures[i].textureIndex == textureIndex )
+			{
+				cacheSlot = i;
+				break;
+			}
+			if( cacheSlot < 0 && !g_studioHeatTextures[i].header )
+				cacheSlot = i;
+		}
+
+		if( cacheSlot >= 0 )
+		{
+			studio_heat_texture_t *heatTexture = &g_studioHeatTextures[cacheSlot];
+			char heatName[128];
+
+			Q_snprintf( heatName, sizeof( heatName ), "%s_heat", name );
+			heatTexture->header = phdr;
+			heatTexture->textureIndex = textureIndex;
+			heatTexture->texture = 0;
+
+			if( R_SearchForTextureReplacement( texname, sizeof( texname ),
+				mdlname, "materials/%s/%s.tga", mdlname, heatName ))
+			{
+				heatTexture->texture = GL_LoadTexture( texname, NULL, 0, TF_FORCE_COLOR );
+			}
+		}
+	}
 }
 
 /*
@@ -7204,7 +7260,7 @@ void Mod_StudioLoadTextures( model_t *mod, void *data )
 	if( phdr->textureindex > 0 )
 	{
 		for( int i = 0; i < phdr->numtextures; i++ )
-			R_StudioLoadTexture( mod, phdr, &ptexture[i] );
+			R_StudioLoadTexture( mod, phdr, &ptexture[i], i );
 	}
 }
 
@@ -7221,6 +7277,17 @@ void Mod_StudioUnloadTextures( void *data )
 		return;
 
 	mstudiotexture_t *ptexture = (mstudiotexture_t *)(((byte *)phdr) + phdr->textureindex);
+
+	// release optional heat masks belonging to this studio header
+	for( int i = 0; i < MAX_STUDIO_HEAT_TEXTURES; ++i )
+	{
+		if( g_studioHeatTextures[i].header != phdr )
+			continue;
+
+		if( g_studioHeatTextures[i].texture )
+			GL_FreeTexture( g_studioHeatTextures[i].texture );
+		memset( &g_studioHeatTextures[i], 0, sizeof( g_studioHeatTextures[i] ));
+	}
 
 	// release all textures
 	for( int i = 0; i < phdr->numtextures; i++ )
