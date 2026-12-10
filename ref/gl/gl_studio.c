@@ -180,6 +180,7 @@ static const char *R_StudioRendererName( const cl_entity_t *entity )
 	return r_studio_builtin_renderer.value ? "builtin" : "client";
 }
 static studio_draw_state_t	g_studio;		// global studio state
+static qboolean g_studioDepthOnly;
 
 // global variables
 static qboolean m_fDoRemap;
@@ -5858,7 +5859,7 @@ static void R_StudioDrawPoints( void )
 	 * fallback R_StudioRenderFinal, so resolve queued ragdoll decals on the
 	 * first body part here instead.
 	 */
-	if( m_pStudioHeader && m_nCurrentBodyPartIndex == 0 && !g_nForceFaceFlags )
+	if( !g_studioDepthOnly && m_pStudioHeader && m_nCurrentBodyPartIndex == 0 && !g_nForceFaceFlags )
 	{
 		int selectedBodyPart = m_nCurrentBodyPartIndex;
 		R_StudioResolvePendingRagdollDecals();
@@ -5896,13 +5897,16 @@ static void R_StudioDrawPoints( void )
 		{
 			R_StudioComputeSkinMatrix( &pvertweight[i], skinMat );
 			Matrix3x4_VectorTransform( skinMat, pstudioverts[i], g_studio.verts[i] );
-			R_LightStrength( pvertbone[i], pstudioverts[i], g_studio.lightpos[i] );
+			if( !g_studioDepthOnly ) R_LightStrength( pvertbone[i], pstudioverts[i], g_studio.lightpos[i] );
 		}
 
-		for( int i = 0; i < numnorms; i++ )
+		if( !g_studioDepthOnly )
 		{
-			R_StudioComputeSkinMatrix( &pnormweight[i], skinMat );
-			Matrix3x4_VectorRotate( skinMat, pstudionorms[i], g_studio.norms[i] );
+			for( int i = 0; i < numnorms; i++ )
+			{
+				R_StudioComputeSkinMatrix( &pnormweight[i], skinMat );
+				Matrix3x4_VectorRotate( skinMat, pstudionorms[i], g_studio.norms[i] );
+			}
 		}
 	}
 	else
@@ -5911,7 +5915,68 @@ static void R_StudioDrawPoints( void )
 			Matrix3x4_VectorTransform( g_studio.bonestransform[pvertbone[i]], pstudioverts[i], g_studio.verts[i] );
 
 		for( int i = 0; i < numverts; i++ )
-			R_LightStrength( pvertbone[i], pstudioverts[i], g_studio.lightpos[i] );
+			if( !g_studioDepthOnly ) R_LightStrength( pvertbone[i], pstudioverts[i], g_studio.lightpos[i] );
+	}
+
+	if( g_studioDepthOnly )
+	{
+		for( int j = 0; j < m_pSubModel->nummesh; ++j )
+		{
+			const int textureIndex = pskinref[pmesh[j].skinref];
+			mstudiotexture_t *meshTexture = &ptexture[textureIndex];
+			const uint meshFlags = meshTexture->flags | g_nForceFaceFlags;
+			if( FBitSet( meshFlags, STUDIO_NF_ADDITIVE ))
+				continue;
+
+			const qboolean masked = FBitSet( meshFlags, STUDIO_NF_MASKED );
+			const qboolean floatUV = FBitSet( meshFlags, STUDIO_NF_UV_COORDS );
+			const float s = meshTexture->width > 0 ? 1.0f / meshTexture->width : 0.0f;
+			const float t = meshTexture->height > 0 ? 1.0f / meshTexture->height : 0.0f;
+
+			if( masked )
+			{
+				GL_Bind( XASH_TEXTURE0, meshTexture->index );
+				pglEnable( GL_TEXTURE_2D );
+				pglEnable( GL_ALPHA_TEST );
+				pglAlphaFunc( GL_GREATER, 0.5f );
+			}
+			else
+			{
+				pglDisable( GL_ALPHA_TEST );
+				pglDisable( GL_TEXTURE_2D );
+			}
+
+			short *commands = (short *)((byte *)m_pStudioHeader + pmesh[j].triindex);
+			int count;
+			while(( count = *( commands++ )))
+			{
+				if( count < 0 )
+				{
+					pglBegin( GL_TRIANGLE_FAN );
+					count = -count;
+				}
+				else
+					pglBegin( GL_TRIANGLE_STRIP );
+
+				for( ; count > 0; --count, commands += 4 )
+				{
+					if( masked )
+					{
+						if( floatUV )
+							pglTexCoord2f( HalfToFloat( commands[2] ), HalfToFloat( commands[3] ));
+						else
+							pglTexCoord2f( commands[2] * s, commands[3] * t );
+					}
+					pglVertex3fv( g_studio.verts[commands[0]] );
+				}
+				pglEnd();
+			}
+		}
+
+		pglDisable( GL_ALPHA_TEST );
+		pglAlphaFunc( GL_GREATER, DEFAULT_ALPHATEST );
+		pglDisable( GL_TEXTURE_2D );
+		return;
 	}
 
 	// generate shared normals for properly scaling glowing shell
@@ -6679,10 +6744,20 @@ StudioRenderFinal
 */
 static void R_StudioRenderFinal( void )
 {
-	int rendermode = R_StudioGetForceFaceFlags() ? kRenderTransAdd : RI.currententity->curstate.rendermode;
+	int rendermode = g_studioDepthOnly ? kRenderNormal :
+		( R_StudioGetForceFaceFlags() ? kRenderTransAdd : RI.currententity->curstate.rendermode );
 	R_StudioSetupRenderer( rendermode );
 
-	if( r_drawentities->value == 2 )
+	if( g_studioDepthOnly )
+	{
+		for( int i = 0; i < m_pStudioHeader->numbodyparts; ++i )
+		{
+			R_StudioSetupModel( i, (void**)&m_pBodyPart, (void**)&m_pSubModel );
+			GL_StudioSetRenderMode( kRenderNormal );
+			R_StudioDrawPoints();
+		}
+	}
+	else if( r_drawentities->value == 2 )
 	{
 		R_StudioDrawBones();
 	}
@@ -6698,28 +6773,29 @@ static void R_StudioRenderFinal( void )
 
 			GL_StudioSetRenderMode( rendermode );
 			R_StudioDrawPoints();
-			GL_StudioDrawShadow();
+			if( !g_studioDepthOnly )
+				GL_StudioDrawShadow();
 		}
 	}
 
-	if( r_drawentities->value == 4 )
+	if( !g_studioDepthOnly && r_drawentities->value == 4 )
 	{
 		TriRenderMode( kRenderTransAdd );
 		R_StudioDrawHulls( );
 		TriRenderMode( kRenderNormal );
 	}
 
-	if( r_drawentities->value == 5 )
+	if( !g_studioDepthOnly && r_drawentities->value == 5 )
 	{
 		R_StudioDrawAbsBBox( );
 	}
 
-	if( r_drawentities->value == 6 )
+	if( !g_studioDepthOnly && r_drawentities->value == 6 )
 	{
 		R_StudioDrawAttachments();
 	}
 
-	if( r_drawentities->value == 7 )
+	if( !g_studioDepthOnly && r_drawentities->value == 7 )
 	{
 		vec3_t	origin;
 
@@ -6765,6 +6841,12 @@ static void R_StudioRenderModel( void )
 {
 	R_StudioSetChromeOrigin();
 	R_StudioSetForceFaceFlags( 0 );
+
+	if( g_studioDepthOnly )
+	{
+		R_StudioRenderFinal();
+		return;
+	}
 
 	if( RI.currententity->curstate.renderfx == kRenderFxGlowShell )
 	{
@@ -6997,6 +7079,28 @@ static int R_StudioDrawPlayer( int flags, entity_state_t *pplayer )
 
 	if( flags & STUDIO_RENDER )
 	{
+		if( g_studioDepthOnly )
+		{
+			// Keep the server-selected body state; render the same articulated pose.
+			R_StudioRenderModel();
+			if( pplayer->weaponmodel )
+			{
+				cl_entity_t savedWeaponEntity = *RI.currententity;
+				model_t *weaponModel = CL_ModelHandle( pplayer->weaponmodel );
+				if( weaponModel )
+				{
+					m_pStudioHeader = (studiohdr_t *)gEngfuncs.Mod_Extradata( mod_studio, weaponModel );
+					if( m_pStudioHeader )
+					{
+						R_StudioMergeBones( RI.currententity, weaponModel );
+						R_StudioRenderModel();
+					}
+				}
+				*RI.currententity = savedWeaponEntity;
+			}
+			return 1;
+		}
+
 		// change body if it's a menu entity
 		if( cl_himodels->value && ( RI.currentmodel != RI.currententity->model || !FBitSet( RI.rvp.flags, RF_DRAW_WORLD )))
 		{
@@ -7124,6 +7228,12 @@ static int R_StudioDrawModel( int flags )
 
 	if( flags & STUDIO_RENDER )
 	{
+		if( g_studioDepthOnly )
+		{
+			R_StudioRenderModel();
+			return 1;
+		}
+
 		lighting.plightvec = dir;
 		R_StudioEntityDynamicLight( RI.currententity, &lighting, FBitSet( RI.rvp.flags, RF_DRAW_WORLD ), g_studio.time, g_studio.lightspot, g_studio.lightvec );
 
@@ -7167,7 +7277,7 @@ static void R_StudioDrawModelInternal( cl_entity_t *e, int flags )
 		 * Register the entity only after the client has generated its final
 		 * articulated bone transforms, then observe that pose for the cache.
 		 */
-		if( rendered && ( flags & STUDIO_RENDER ) && m_pStudioHeader &&
+		if( !g_studioDepthOnly && rendered && ( flags & STUDIO_RENDER ) && m_pStudioHeader &&
 			m_pStudioHeader->numbodyparts > 0 && m_pStudioHeader->numbones > 0 )
 		{
 			R_StudioAmbientCollect( e );
@@ -7251,6 +7361,68 @@ void R_DrawStudioModel( cl_entity_t *e )
 		R_StudioDrawModelInternal( e, STUDIO_RENDER|STUDIO_EVENTS );
 	}
 }
+
+/*
+==========================
+R_DrawStudioModelShadow
+
+Build the animated studio pose without dispatching events or leaving
+renderer-side animation changes behind.
+==========================
+*/
+void R_DrawStudioModelShadow( cl_entity_t *e )
+{
+	if( !e || FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP ) ||
+		e->curstate.movetype == MOVETYPE_FOLLOW )
+		return;
+
+	cl_entity_t savedEntity = *e;
+	cl_entity_t *savedCurrentEntity = RI.currententity;
+	model_t *savedCurrentModel = RI.currentmodel;
+	player_info_t savedPlayerInfo;
+	player_info_t *playerInfo = NULL;
+	entity_state_t savedPlayerState;
+	entity_state_t *playerState = NULL;
+	int playerIndex = -1;
+
+	if( e->curstate.renderfx == kRenderFxDeadPlayer )
+		playerIndex = e->curstate.renderamt - 1;
+	else if( e->player )
+		playerIndex = e->curstate.number - 1;
+
+	if( playerIndex >= 0 && playerIndex < gp_cl->maxclients )
+	{
+		playerInfo = pfnPlayerInfo( playerIndex );
+		if( playerInfo )
+			savedPlayerInfo = *playerInfo;
+		if( e->player )
+		{
+			playerState = R_StudioGetPlayerState( playerIndex );
+			if( playerState )
+				savedPlayerState = *playerState;
+		}
+	}
+
+	const qboolean savedDepthOnly = g_studioDepthOnly;
+	const qboolean savedAmbientCollecting = g_studioAmbientCollecting;
+	g_studioDepthOnly = true;
+	g_studioAmbientCollecting = false;
+
+	R_StudioSetupTimings();
+	R_StudioDrawModelInternal( e, STUDIO_RENDER );
+
+	g_studioDepthOnly = savedDepthOnly;
+	g_studioAmbientCollecting = savedAmbientCollecting;
+	if( playerState )
+		*playerState = savedPlayerState;
+	if( playerInfo )
+		*playerInfo = savedPlayerInfo;
+	*e = savedEntity;
+	RI.currententity = savedCurrentEntity;
+	RI.currentmodel = savedCurrentModel;
+	R_LoadIdentity();
+}
+
 
 /*
 =================
@@ -7531,6 +7703,7 @@ qboolean R_StudioFillAPI( engine_studio_api_t *api, r_studio_interface_t *pDefau
 	pDefaultDraw->version         = STUDIO_INTERFACE_VERSION;
 	pDefaultDraw->StudioDrawModel  = R_StudioDrawModel;
 	pDefaultDraw->StudioDrawPlayer = R_StudioDrawPlayer;
+	pDefaultDraw->StudioHasRagdollPose = NULL;
 
 	return true;
 }

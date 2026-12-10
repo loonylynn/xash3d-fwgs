@@ -667,6 +667,50 @@ static void GL_DrawAliasFrame( aliashdr_t *paliashdr )
 
 /*
 =============
+GL_DrawAliasDepthFrame
+
+Draw the interpolated alias pose without normals or per-vertex lighting.
+=============
+*/
+static void GL_DrawAliasDepthFrame( aliashdr_t *paliashdr, qboolean alphaTest )
+{
+	trivertex_t *verts0 = paliashdr->posedata + g_alias.oldpose * paliashdr->poseverts;
+	trivertex_t *verts1 = paliashdr->posedata + g_alias.newpose * paliashdr->poseverts;
+	int *order = paliashdr->commands;
+
+	while( 1 )
+	{
+		int count = *order++;
+		if( !count )
+			break;
+
+		if( count < 0 )
+		{
+			pglBegin( GL_TRIANGLE_FAN );
+			count = -count;
+		}
+		else
+			pglBegin( GL_TRIANGLE_STRIP );
+
+		do
+		{
+			if( alphaTest )
+				pglTexCoord2f( ((float *)order)[0], ((float *)order)[1] );
+			order += 2;
+
+			vec3_t vertex;
+			VectorLerp( verts0->v, g_alias.lerpfrac, verts1->v, vertex );
+			pglVertex3fv( vertex );
+			++verts0;
+			++verts1;
+		} while( --count );
+
+		pglEnd();
+	}
+}
+
+/*
+=============
 GL_DrawAliasShadow
 =============
 */
@@ -784,15 +828,13 @@ R_SetupAliasFrame
 
 =================
 */
-static void R_SetupAliasFrame( cl_entity_t *e, aliashdr_t *paliashdr )
+static void R_AliasSetupPoses( cl_entity_t *e, aliashdr_t *paliashdr )
 {
 	int oldframe = e->latched.prevframe;
 	int newframe = e->curstate.frame;
 
 	if( newframe < 0 )
-	{
 		newframe = 0;
-	}
 	else if( newframe >= paliashdr->numframes )
 	{
 		if( newframe > paliashdr->numframes )
@@ -804,15 +846,14 @@ static void R_SetupAliasFrame( cl_entity_t *e, aliashdr_t *paliashdr )
 		oldframe = newframe;
 
 	int numposes = paliashdr->frames[newframe].numposes;
-
 	int oldpose, newpose;
 	if( numposes > 1 )
 	{
 		oldpose = newpose = paliashdr->frames[newframe].firstpose;
 		float interval = 1.0f / paliashdr->frames[newframe].interval;
 		int cycle = (int)(g_alias.time * interval);
-		oldpose += (cycle + 0) % numposes; // lerpframe from
-		newpose += (cycle + 1) % numposes; // lerpframe to
+		oldpose += (cycle + 0) % numposes;
+		newpose += (cycle + 1) % numposes;
 		g_alias.lerpfrac = ( g_alias.time * interval );
 		g_alias.lerpfrac -= (int)g_alias.lerpfrac;
 	}
@@ -824,7 +865,11 @@ static void R_SetupAliasFrame( cl_entity_t *e, aliashdr_t *paliashdr )
 
 	g_alias.oldpose = oldpose;
 	g_alias.newpose = newpose;
+}
 
+static void R_SetupAliasFrame( cl_entity_t *e, aliashdr_t *paliashdr )
+{
+	R_AliasSetupPoses( e, paliashdr );
 	GL_DrawAliasFrame( paliashdr );
 }
 
@@ -1076,6 +1121,74 @@ void R_DrawAliasModel( cl_entity_t *e )
 
 	// restore original angles
 	VectorCopy( angles, e->angles );
+}
+
+/*
+=================
+R_DrawAliasModelShadow
+
+Depth-only alias model path. It reuses the normal interpolated frame, entity
+transform and skin alpha but does not evaluate dynamic lighting or draw color.
+=================
+*/
+void R_DrawAliasModelShadow( cl_entity_t *e )
+{
+	if( !e || !e->model )
+		return;
+
+	cl_entity_t savedEntity = *e;
+	m_pAliasHeader = (aliashdr_t *)gEngfuncs.Mod_Extradata( mod_alias, e->model );
+	if( !m_pAliasHeader )
+		return;
+
+	R_AliasSetupTimings();
+	R_AliasLerpMovement( e );
+
+	if( !FBitSet( gp_host->features, ENGINE_COMPENSATE_QUAKE_BUG ))
+		e->angles[PITCH] = -e->angles[PITCH];
+	if( e->player )
+		e->angles[PITCH] = 0.0f;
+
+	R_RotateForEntity( e );
+	if( tr.fFlipViewModel )
+	{
+		pglTranslatef( m_pAliasHeader->scale_origin[0], -m_pAliasHeader->scale_origin[1], m_pAliasHeader->scale_origin[2] );
+		pglScalef( m_pAliasHeader->scale[0], -m_pAliasHeader->scale[1], m_pAliasHeader->scale[2] );
+	}
+	else
+	{
+		pglTranslatef( m_pAliasHeader->scale_origin[0], m_pAliasHeader->scale_origin[1], m_pAliasHeader->scale_origin[2] );
+		pglScalef( m_pAliasHeader->scale[0], m_pAliasHeader->scale[1], m_pAliasHeader->scale[2] );
+	}
+
+	R_AliasSetupPoses( e, m_pAliasHeader );
+
+	const int anim = (int)(g_alias.time * 10.0f) & 3;
+	const int skin = bound( 0, e->curstate.skin, m_pAliasHeader->numskins - 1 );
+	const int textureNum = m_pAliasHeader->gl_texturenum[skin][anim];
+	gl_texture_t *texture = textureNum > 0 ? R_GetTexture( textureNum ) : NULL;
+	const qboolean alphaTest = texture && FBitSet( texture->flags, TF_HAS_ALPHA );
+
+	GL_SelectTexture( XASH_TEXTURE0 );
+	if( alphaTest )
+	{
+		GL_Bind( XASH_TEXTURE0, textureNum );
+		pglEnable( GL_TEXTURE_2D );
+		pglEnable( GL_ALPHA_TEST );
+		pglAlphaFunc( GL_GREATER, 0.0f );
+	}
+	else
+	{
+		pglDisable( GL_ALPHA_TEST );
+		pglDisable( GL_TEXTURE_2D );
+	}
+	GL_DrawAliasDepthFrame( m_pAliasHeader, alphaTest );
+
+	pglDisable( GL_ALPHA_TEST );
+	pglAlphaFunc( GL_GREATER, DEFAULT_ALPHATEST );
+	pglDisable( GL_TEXTURE_2D );
+	R_LoadIdentity();
+	*e = savedEntity;
 }
 
 //==================================================================================
