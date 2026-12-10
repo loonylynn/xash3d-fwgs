@@ -8,18 +8,28 @@ masks or painted heatmaps are required.
 
 ## Visual behavior
 
-- At low heat, a short region around the muzzle begins to glow.
-- As heat rises, the emissive region propagates toward the receiver.
-- The maximum propagation stops before the rear of the viewmodel; a configurable
-  smooth axial falloff prevents the glow from spilling onto the arms.
-- A radial falloff around the muzzle-to-receiver axis keeps the effect localized
-  to the weapon instead of tinting the full viewmodel.
-- The color progresses from deep red through orange and yellow to near-white.
-- Opacity is zero at the weapon's restart threshold and increases continuously
-  toward maximum heat.
+- The glow has a small onset delay: an isolated first shot does not immediately
+  illuminate the weapon. Once accumulated heat passes the initial threshold,
+  a faint glow appears around the muzzle.
+- Brightness and propagation increase together as heat accumulates. The hot
+  region spreads from the muzzle toward the receiver and hands.
+- The effect reaches its maximum brightness and spread at the weapon's
+  overheat cap, exactly when firing is locked.
+- When firing stops, the glow remains as an afterglow and fades as the SDK's
+  heat value cools toward zero. With the current MP5 profile (20 heat units
+  cooled per second from a cap of 100), a fully heated weapon cools over about
+  five seconds.
+- A radial falloff keeps the effect localized to the weapon, while a smooth
+  axial falloff prevents it from spilling onto the arms.
+- The color progresses from deep red through orange and yellow to near-white
+  as the weapon approaches overheat.
 
-The SDK continues to pass normalized heat and restart threshold through the
-existing `0x4854` viewmodel state contract.
+The renderer follows accumulated heat, not the firing-restart threshold. The
+restart threshold controls when shooting can resume; it does not prematurely
+turn off the thermal afterglow.
+
+The SDK passes normalized heat through the existing `0x4854` viewmodel state
+contract.
 
 ## Renderer controls
 
@@ -30,18 +40,19 @@ existing `0x4854` viewmodel state contract.
   from posed geometry near the muzzle (default `1.35`).
 - `r_viewmodel_heat_softness` controls the end fade width as a fraction of the
   viewmodel depth (default `0.12`).
+- `r_viewmodel_heat_debug 1` shows a solid diagnostic overlay;
+  `r_viewmodel_heat_debug 2` tests the real heat field through the CPU
+  gradient fallback; `r_viewmodel_heat_debug 3` tests the real heat field
+  through the GL2 shader path.
 
 ## Rendering paths
 
-When GL2Shim is active, a dedicated GLSL vertex/fragment variant interpolates
-the posed viewmodel position and evaluates the heat field per fragment. This
-keeps the propagation boundary smooth even on low-poly models.
-
-Without GL2Shim, the studio renderer evaluates the same field at its posed
-vertices and relies on normal smooth color interpolation as a compatibility
-fallback. The original diffuse texture and lighting pass remain untouched; masked studio materials retain their alpha cutouts during the heat pass;
-the heat pass uses a white texture and additive blending. Third-person/world
-weapon models are excluded.
+When GL2Shim is active, a dedicated GLSL vertex/fragment variant evaluates the
+heat field per fragment for a smooth propagation boundary. The CPU fallback
+evaluates the same field at posed vertices and relies on normal smooth color
+interpolation. The original diffuse texture and lighting pass remain
+untouched; the heat pass uses additive blending, and masked studio materials
+retain their alpha cutouts. Third-person and world weapon models are excluded.
 
 The model's attachment 0 is used as the muzzle origin when it exists. Models
 without attachments fall back to the forward-most point of their studio bounds.
