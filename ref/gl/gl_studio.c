@@ -163,7 +163,7 @@ typedef struct studio_heat_field_s
 	float color[4];  /* emissive RGB and overall heat opacity */
 } studio_heat_field_t;
 
-static qboolean g_studioHeatFallbackActive = false;
+static qboolean g_studioHeatActive = false;
 static studio_heat_field_t g_studioHeatField;
 static int g_studioHeatDebugLastStateFrame = -1;
 static int g_studioHeatDebugLastFieldFrame = -1;
@@ -5101,7 +5101,7 @@ static void R_StudioHeatVertexColor( const float position[3], byte color[4] );
 
 static void R_StudioSetColorArray( short *ptricmds, vec3_t *pstudionorms, byte *color )
 {
-	if( g_studioHeatFallbackActive )
+	if( g_studioHeatActive )
 	{
 		R_StudioHeatVertexColor( g_studio.verts[ptricmds[0]], color );
 		return;
@@ -5910,7 +5910,7 @@ static void R_StudioDrawHeatOverlay(
 	}
 
 	g_studioHeatField = field;
-	g_studioHeatFallbackActive = true;
+	g_studioHeatActive = true;
 
 	if( debugHeat && ( tr.realframecount % 120 ) == 0 )
 	{
@@ -5926,7 +5926,7 @@ static void R_StudioDrawHeatOverlay(
 
 	R_StudioSubmitMesh( ptricmds, pstudionorms, s, t, shellscale, 0 );
 
-	g_studioHeatFallbackActive = false;
+	g_studioHeatActive = false;
 	if( masked )
 	{
 		pglAlphaFunc( GL_GREATER, DEFAULT_ALPHATEST );
