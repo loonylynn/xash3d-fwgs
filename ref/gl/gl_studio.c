@@ -5787,14 +5787,27 @@ static void R_StudioDrawHeatOverlay(
 {
 	studio_heat_field_t field;
 	qboolean shaderHeat = false;
+	const qboolean masked = FBitSet( g_nFaceFlags, STUDIO_NF_MASKED );
 
 	if( FBitSet( g_nFaceFlags, STUDIO_NF_CHROME | STUDIO_NF_ADDITIVE ) ||
 		!R_StudioBuildViewModelHeatField( &field ))
 		return;
 
-	/* Draw a second emissive pass with a white texture; the field supplies color and opacity. */
-	GL_Bind( XASH_TEXTURE0, tr.whiteTexture );
+	/*
+	 * Keep the original skin bound so masked materials retain their cutouts.
+	 * The GLSL path samples only its alpha; the fixed-function fallback also
+	 * modulates the heat tint by the diffuse color, which is preferable to
+	 * illuminating transparent pixels.
+	 */
+	R_StudioSetupSkin( m_pStudioHeader, baseTextureIndex );
 	pglTexEnvf( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
+	if( masked )
+	{
+		/* Keep transparent texels out without clipping low-intensity heat. */
+		pglAlphaFunc( GL_GREATER, 0.001f );
+		pglEnable( GL_ALPHA_TEST );
+	}
+
 	pglBlendFunc( GL_SRC_ALPHA, GL_ONE );
 	pglDepthMask( GL_FALSE );
 	pglEnable( GL_BLEND );
@@ -5816,6 +5829,11 @@ static void R_StudioDrawHeatOverlay(
 		GL2_SetViewmodelHeatEffect( false, NULL, NULL, NULL, NULL );
 #endif
 	g_studioHeatFallbackActive = false;
+	if( masked )
+	{
+		pglAlphaFunc( GL_GREATER, DEFAULT_ALPHATEST );
+		pglDisable( GL_ALPHA_TEST );
+	}
 	pglDepthMask( GL_TRUE );
 	pglDisable( GL_BLEND );
 	pglBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );

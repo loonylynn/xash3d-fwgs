@@ -39,7 +39,7 @@ keeps the propagation boundary smooth even on low-poly models.
 
 Without GL2Shim, the studio renderer evaluates the same field at its posed
 vertices and relies on normal smooth color interpolation as a compatibility
-fallback. The original diffuse texture and lighting pass remain untouched;
+fallback. The original diffuse texture and lighting pass remain untouched; masked studio materials retain their alpha cutouts during the heat pass;
 the heat pass uses a white texture and additive blending. Third-person/world
 weapon models are excluded.
 
