@@ -25,3 +25,4 @@ void GL2_ShimEndFrame( void );
 void GL2_SetFogParamsEx( float maxDensity, int radial, int extended );
 qboolean GL2_SetFilmGrainEffect( qboolean enabled, float strength, float softness, float frame );
 qboolean GL2_SetBloomEffect( qboolean enabled, float threshold, float extract, float offsetX, float offsetY );
+qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float nearMatrix[16], const float farMatrix[16], const float viewOrigin[3], float splitDistance, float blendDistance, float strength, float bias, float filterRadius, int atlasSize );

@@ -1861,6 +1861,84 @@ static int R_SortBrushModelSurfaces( cl_entity_t *e, model_t *clmodel, vec3_t mi
 
 /*
 =================
+R_DrawBrushModelShadow
+
+Depth-only rendering for opaque brush-model entities.
+=================
+*/
+void R_DrawBrushModelShadow( cl_entity_t *e )
+{
+	if( !e || !e->model || !FBitSet( RI.rvp.flags, RF_DRAW_WORLD ))
+		return;
+
+	model_t *model = e->model;
+	if( VectorIsNull( e->angles ))
+		R_TranslateForEntity( e );
+	else
+		R_RotateForEntity( e );
+
+	GL_SelectTexture( XASH_TEXTURE0 );
+	pglDisable( GL_TEXTURE_2D );
+	pglDisable( GL_ALPHA_TEST );
+	pglDisable( GL_BLEND );
+
+	const int first = model->firstmodelsurface;
+	const int end = first + model->nummodelsurfaces;
+	if( first >= 0 && end > first && end <= model->numsurfaces )
+	{
+		for( int i = first; i < end; ++i )
+		{
+			msurface_t *surf = &model->surfaces[i];
+			if( !surf->polys ||
+				FBitSet( surf->flags, SURF_DRAWSKY | SURF_DRAWTURB | SURF_TRANSPARENT ))
+				continue;
+
+			texture_t *animatedTexture = R_TextureAnimation( surf );
+			gl_texture_t *texture = animatedTexture ?
+				R_GetTexture( animatedTexture->gl_texturenum ) : NULL;
+			const qboolean alphaTest = texture && FBitSet( texture->flags, TF_HAS_ALPHA );
+			if( alphaTest )
+			{
+				GL_Bind( XASH_TEXTURE0, animatedTexture->gl_texturenum );
+				pglEnable( GL_TEXTURE_2D );
+				pglEnable( GL_ALPHA_TEST );
+				pglAlphaFunc( GL_GREATER, 0.0f );
+			}
+			else
+			{
+				pglDisable( GL_ALPHA_TEST );
+				pglDisable( GL_TEXTURE_2D );
+			}
+
+			for( glpoly2_t *poly = surf->polys; poly; poly = poly->next )
+			{
+				if( poly->numverts < 3 )
+					continue;
+
+				pglBegin( GL_POLYGON );
+				float *vertex = poly->verts[0];
+				for( int v = 0; v < poly->numverts; ++v, vertex += VERTEXSIZE )
+				{
+					if( alphaTest )
+						pglTexCoord2f( vertex[3], vertex[4] );
+					pglVertex3fv( vertex );
+				}
+				pglEnd();
+			}
+
+			if( alphaTest )
+			{
+				pglDisable( GL_ALPHA_TEST );
+				pglAlphaFunc( GL_GREATER, DEFAULT_ALPHATEST );
+				pglDisable( GL_TEXTURE_2D );
+			}
+		}
+	}
+	R_LoadIdentity();
+}
+
+/*
+=================
 R_DrawBrushModel
 =================
 */
@@ -3701,6 +3779,205 @@ static void R_DrawWorldTopView( mnode_t *node, uint clipflags )
 	} while( node );
 }
 
+
+/*
+================
+R_RenderWorldShadowMap
+
+Build near and far camera-centered directional depth maps in an atlas,
+then apply them in one multiplicative overlay pass to visible world receivers.
+
+This is an independent Xash implementation. Its depth-pass/PCF architecture
+was informed by ioquake3 Renderer2's GPL-2.0-or-later sun-shadow implementation;
+no ioquake3 source code is copied here.
+================
+*/
+static void R_BuildDirectionalShadowCascade(
+	float radius, float depthRadius, int tileSize,
+	const vec3_t viewOrigin, const vec3_t lightDir,
+	const vec3_t right, const vec3_t up,
+	matrix4x4 lightView, matrix4x4 lightProjection,
+	matrix4x4 lightViewProjection, vec3_t eye )
+{
+	vec3_t center;
+	VectorCopy( viewOrigin, center );
+
+	// Stabilize each cascade independently at its own texel density.
+	const float texelWorldSize = ( radius * 2.0f ) / (float)tileSize;
+	const float lightX = DotProduct( center, right );
+	const float lightY = DotProduct( center, up );
+	const float snappedX = floorf( lightX / texelWorldSize + 0.5f ) * texelWorldSize;
+	const float snappedY = floorf( lightY / texelWorldSize + 0.5f ) * texelWorldSize;
+	for( int i = 0; i < 3; i++ )
+	{
+		center[i] += right[i] * ( snappedX - lightX );
+		center[i] += up[i] * ( snappedY - lightY );
+	}
+
+	VectorMA( center, -depthRadius, lightDir, eye );
+	Matrix4x4_LoadIdentity( lightView );
+	for( int i = 0; i < 3; i++ )
+	{
+		lightView[0][i] = right[i];
+		lightView[1][i] = up[i];
+		lightView[2][i] = -lightDir[i];
+	}
+	lightView[0][3] = -DotProduct( right, eye );
+	lightView[1][3] = -DotProduct( up, eye );
+	lightView[2][3] = DotProduct( lightDir, eye );
+
+	Matrix4x4_CreateOrtho(
+		lightProjection,
+		-radius, radius, -radius, radius,
+		0.1f, depthRadius * 2.0f );
+	Matrix4x4_Concat( lightViewProjection, lightProjection, lightView );
+}
+
+
+/*
+================
+R_RenderWorldShadowMap
+
+Render near and far directional cascades into one atlas, then apply them
+in one multiplicative receiver pass. Only eligible Studio and Alias entities
+cast; brush entities and static BSP surfaces remain non-casters.
+================
+*/
+void R_RenderWorldShadowMap( void )
+{
+#if XASH_GL_STATIC
+	return;
+#else
+	if( !r_shadowmap.value || !WORLDMODEL || !WORLDMODEL->surfaces ||
+		!WORLDMODEL->numsurfaces ||
+		!FBitSet( RI.rvp.flags, RF_DRAW_WORLD ) ||
+		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_DRAW_OVERVIEW | RF_ONLY_CLIENTDRAW ) )
+		return;
+	if( !GL2_SetShadowMapEffect( false, 0, NULL, NULL, NULL, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0 ))
+		return;
+
+	// r_shadowmap_size is the full atlas width. Each half-width tile is square.
+	const int size = bound( 512, Q_rint( r_shadowmap_size.value ), 4096 );
+	const int tileSize = size / 2;
+	const float radius = bound( 256.0f, r_shadowmap_distance.value, 8192.0f );
+	const float nearRadius = Q_max( 128.0f, radius * ( 1.0f / 3.0f ));
+	const float cascadeSplit = nearRadius * 0.75f;
+	const float cascadeBlend = nearRadius * 0.15f;
+	const int firstSurface = WORLDMODEL->firstmodelsurface;
+	const int endSurface = firstSurface + WORLDMODEL->nummodelsurfaces;
+	if( firstSurface < 0 || endSurface <= firstSurface || endSurface > WORLDMODEL->numsurfaces )
+		return;
+
+	vec3_t lightDir = {
+		r_shadowmap_sun_x.value,
+		r_shadowmap_sun_y.value,
+		r_shadowmap_sun_z.value };
+	if( VectorNormalizeLength( lightDir ) <= 0.0001f )
+		return;
+
+	vec3_t referenceUp = { 0.0f, 0.0f, 1.0f };
+	if( fabsf( lightDir[2] ) > 0.98f )
+		VectorSet( referenceUp, 0.0f, 1.0f, 0.0f );
+
+	vec3_t right, up;
+	CrossProduct( lightDir, referenceUp, right );
+	if( VectorNormalizeLength( right ) <= 0.0001f )
+		return;
+	CrossProduct( right, lightDir, up );
+	VectorNormalize( up );
+
+	vec3_t shadowOrigin = Vec3( RI.rvp.vieworigin );
+	vec3_t nearEye, farEye;
+	matrix4x4 nearView, nearProjection, nearViewProjection;
+	matrix4x4 farView, farProjection, farViewProjection;
+	R_BuildDirectionalShadowCascade(
+		nearRadius, radius, tileSize, shadowOrigin, lightDir, right, up,
+		nearView, nearProjection, nearViewProjection, nearEye );
+	R_BuildDirectionalShadowCascade(
+		radius, radius, tileSize, shadowOrigin, lightDir, right, up,
+		farView, farProjection, farViewProjection, farEye );
+
+	if( !GL_BeginShadowMap( size ))
+		return;
+
+	// Tile 0: high-resolution near cascade.
+	// Use the far light-depth range to retain upstream casters whose shadows
+	// can reach receivers in the near cascade; the near projection still clips
+	// their light-space X/Y footprint to the high-resolution tile.
+	R_DrawEntityShadowCasters( nearView, nearProjection, nearEye, radius );
+
+	// Tile 1: broad-coverage far cascade.
+	if( !GL_SetShadowMapCascade( 1, size ))
+	{
+		GL_EndShadowMap();
+		return;
+	}
+	R_DrawEntityShadowCasters( farView, farProjection, farEye, radius );
+
+	GL_EndShadowMap();
+
+	float nearShadowMatrix[16], farShadowMatrix[16];
+	Matrix4x4_ToArrayFloatGL( nearViewProjection, nearShadowMatrix );
+	Matrix4x4_ToArrayFloatGL( farViewProjection, farShadowMatrix );
+	if( !GL2_SetShadowMapEffect(
+		true, GL_GetShadowMapTexture(), nearShadowMatrix, farShadowMatrix, shadowOrigin,
+		cascadeSplit, cascadeBlend, r_shadowmap_strength.value, r_shadowmap_bias.value,
+		r_shadowmap_softness.value, size ))
+		return;
+
+	GLint oldDepthFunc = GL_LEQUAL;
+	GLint oldBlendSrc = GL_SRC_ALPHA;
+	GLint oldBlendDst = GL_ONE_MINUS_SRC_ALPHA;
+	GLboolean oldDepthWrite = GL_TRUE;
+	GLfloat oldColor[4];
+	pglGetFloatv( GL_CURRENT_COLOR, oldColor );
+	GLboolean oldBlend = pglIsEnabled( GL_BLEND );
+	GLboolean oldAlphaTest = pglIsEnabled( GL_ALPHA_TEST );
+	GLboolean oldFog = pglIsEnabled( GL_FOG );
+	pglGetIntegerv( GL_DEPTH_FUNC, &oldDepthFunc );
+	pglGetIntegerv( GL_BLEND_SRC, &oldBlendSrc );
+	pglGetIntegerv( GL_BLEND_DST, &oldBlendDst );
+	pglGetBooleanv( GL_DEPTH_WRITEMASK, &oldDepthWrite );
+
+	// Multiplicative receiver pass: lit pixels stay unchanged, shadowed pixels darken.
+	pglDepthFunc( GL_LEQUAL );
+	pglDepthMask( GL_FALSE );
+	pglDisable( GL_ALPHA_TEST );
+	pglDisable( GL_FOG );
+	pglEnable( GL_BLEND );
+	pglBlendFunc( GL_DST_COLOR, GL_ZERO );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+
+	for( int i = firstSurface; i < endSurface; i++ )
+	{
+		msurface_t *surf = &WORLDMODEL->surfaces[i];
+		if( surf->visframe != tr.framecount || !surf->polys ||
+			FBitSet( surf->flags, SURF_DRAWSKY | SURF_DRAWTURB | SURF_TRANSPARENT ))
+			continue;
+
+		for( glpoly2_t *poly = surf->polys; poly; poly = poly->next )
+		{
+			if( poly->numverts < 3 )
+				continue;
+
+			pglBegin( GL_POLYGON );
+			for( int v = 0; v < poly->numverts; v++ )
+				pglVertex3fv( poly->verts[v] );
+			pglEnd();
+		}
+	}
+
+	GL2_SetShadowMapEffect( false, 0, NULL, NULL, NULL, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, size );
+	pglBlendFunc( oldBlendSrc, oldBlendDst );
+	if( oldBlend ) pglEnable( GL_BLEND ); else pglDisable( GL_BLEND );
+	if( oldAlphaTest ) pglEnable( GL_ALPHA_TEST ); else pglDisable( GL_ALPHA_TEST );
+	if( oldFog ) pglEnable( GL_FOG ); else pglDisable( GL_FOG );
+	pglDepthMask( oldDepthWrite );
+	pglDepthFunc( oldDepthFunc );
+	pglColor4f( oldColor[0], oldColor[1], oldColor[2], oldColor[3] );
+#endif
+}
+
 /*
 =============
 R_DrawWorld
@@ -3749,6 +4026,7 @@ void R_DrawWorld( void )
 		R_BlendLightmaps();
 		R_RenderFullbrights( R_HasEnabledVBO( ));
 		R_RenderDetails( R_HasEnabledVBO() ? 2 : 3 );
+		R_RenderWorldShadowMap();
 		R_DrawTriangleOutlines();
 
 		if( skychain )

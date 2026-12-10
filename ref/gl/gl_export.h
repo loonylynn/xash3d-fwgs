@@ -72,6 +72,10 @@ typedef float GLmatrix[16];
 #define GL_DEPTH_TEST			0x0B71
 #define GL_DEPTH_RANGE			0x0B70
 #define GL_DEPTH_FUNC			0x0B74
+#define GL_CULL_FACE_MODE			0x0B45
+#define GL_COLOR_WRITEMASK			0x0C23
+#define GL_DRAW_BUFFER			0x0C01
+#define GL_READ_BUFFER			0x0C02
 #define GL_BLEND_DST			0x0BE0
 #define GL_BLEND_SRC			0x0BE1
 #define GL_DEPTH_WRITEMASK			0x0B72
@@ -356,6 +360,7 @@ typedef float GLmatrix[16];
 #define GL_FOG_START			0x0B63
 #define GL_FOG_END				0x0B64
 #define GL_FOG_MODE				0x0B65
+#define GL_CURRENT_COLOR			0x0B00
 #define GL_FOG_COLOR			0x0B66
 #define GL_EXP				0x0800
 #define GL_EXP2				0x0801

@@ -376,6 +376,11 @@ void R_ClearDecals( void );
 #if !XASH_GLES || !XASH_GL_STATIC
 void GL_CheckRenderTargets( void );
 void GL_FreeRenderTargets( void );
+qboolean GL_BeginShadowMap( int size );
+qboolean GL_SetShadowMapCascade( int cascade, int atlasSize );
+void GL_EndShadowMap( void );
+GLuint GL_GetShadowMapTexture( void );
+void GL_FreeShadowMap( void );
 void GL_GetSceneTargetSize( int *width, int *height );
 void GL_BindSceneTarget( void );
 void GL_BindScreenTarget( void );
@@ -391,6 +396,11 @@ void GL_PresentScreenTarget( void );
 #else
 static inline void GL_CheckRenderTargets( void ) { }
 static inline void GL_FreeRenderTargets( void ) { }
+static inline qboolean GL_BeginShadowMap( int size ) { (void)size; return false; }
+static inline qboolean GL_SetShadowMapCascade( int cascade, int atlasSize ) { (void)cascade; (void)atlasSize; return false; }
+static inline void GL_EndShadowMap( void ) { }
+static inline GLuint GL_GetShadowMapTexture( void ) { return 0; }
+static inline void GL_FreeShadowMap( void ) { }
 static inline void GL_BindSceneTarget( void ) { }
 static inline void GL_BindScreenTarget( void ) { }
 static inline qboolean GL_CaptureTemporalDepth( void ) { return false; }
@@ -469,8 +479,11 @@ int CL_FxBlend( cl_entity_t *e );
 //
 void R_MarkLeaves( void );
 void R_DrawWorld( void );
+void R_RenderWorldShadowMap( void );
 void R_DrawWaterSurfaces( void );
 void R_DrawBrushModel( cl_entity_t *e );
+void R_DrawBrushModelShadow( cl_entity_t *e );
+void R_DrawEntityShadowCasters( const matrix4x4 lightView, const matrix4x4 lightProjection, const vec3_t lightEye, float radius );
 void GL_SubdivideSurface( model_t *mod, msurface_t *fa );
 void GL_SetupFogColorForSurfaces( void );
 void R_DrawAlphaTextureChains( void );
@@ -507,6 +520,7 @@ void R_StudioLerpMovement( cl_entity_t *e, double time, vec3_t origin, vec3_t an
 struct mstudiotex_s *R_StudioGetTexture( cl_entity_t *e );
 int R_GetEntityRenderMode( cl_entity_t *ent );
 void R_DrawStudioModel( cl_entity_t *e );
+void R_DrawStudioModelShadow( cl_entity_t *e );
 qboolean R_StudioHasClientRagdollPose( const cl_entity_t *entity );
 player_info_t *pfnPlayerInfo( int index );
 float R_StudioEstimateFrame( cl_entity_t *e, mstudioseqdesc_t *pseqdesc, double time );
@@ -522,6 +536,7 @@ void Mod_StudioUnloadTextures( void *data );
 //
 void Mod_LoadAliasModel( model_t *mod, const void *buffer, qboolean *loaded );
 void R_DrawAliasModel( cl_entity_t *e );
+void R_DrawAliasModelShadow( cl_entity_t *e );
 void R_AliasInit( void );
 
 //
@@ -872,6 +887,15 @@ extern convar_t r_studio_specular_strength;
 extern convar_t r_studio_specular_power;
 extern convar_t r_studio_specular_dlights;
 extern convar_t r_shadows;
+extern convar_t r_shadowmap;
+extern convar_t r_shadowmap_size;
+extern convar_t r_shadowmap_distance;
+extern convar_t r_shadowmap_strength;
+extern convar_t r_shadowmap_bias;
+extern convar_t r_shadowmap_softness;
+extern convar_t r_shadowmap_sun_x;
+extern convar_t r_shadowmap_sun_y;
+extern convar_t r_shadowmap_sun_z;
 extern convar_t r_ripple;
 extern convar_t r_ripple_updatetime;
 extern convar_t r_ripple_spawntime;
