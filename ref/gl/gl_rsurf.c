@@ -3793,7 +3793,7 @@ no ioquake3 source code is copied here.
 ================
 */
 static void R_BuildDirectionalShadowCascade(
-	float radius, int tileSize,
+	float radius, float depthRadius, int tileSize,
 	const vec3_t viewOrigin, const vec3_t lightDir,
 	const vec3_t right, const vec3_t up,
 	matrix4x4 lightView, matrix4x4 lightProjection,
@@ -3814,7 +3814,7 @@ static void R_BuildDirectionalShadowCascade(
 		center[i] += up[i] * ( snappedY - lightY );
 	}
 
-	VectorMA( center, -radius, lightDir, eye );
+	VectorMA( center, -depthRadius, lightDir, eye );
 	Matrix4x4_LoadIdentity( lightView );
 	for( int i = 0; i < 3; i++ )
 	{
@@ -3829,7 +3829,7 @@ static void R_BuildDirectionalShadowCascade(
 	Matrix4x4_CreateOrtho(
 		lightProjection,
 		-radius, radius, -radius, radius,
-		0.1f, radius * 2.0f );
+		0.1f, depthRadius * 2.0f );
 	Matrix4x4_Concat( lightViewProjection, lightProjection, lightView );
 }
 
@@ -3891,17 +3891,20 @@ void R_RenderWorldShadowMap( void )
 	matrix4x4 nearView, nearProjection, nearViewProjection;
 	matrix4x4 farView, farProjection, farViewProjection;
 	R_BuildDirectionalShadowCascade(
-		nearRadius, tileSize, shadowOrigin, lightDir, right, up,
+		nearRadius, radius, tileSize, shadowOrigin, lightDir, right, up,
 		nearView, nearProjection, nearViewProjection, nearEye );
 	R_BuildDirectionalShadowCascade(
-		radius, tileSize, shadowOrigin, lightDir, right, up,
+		radius, radius, tileSize, shadowOrigin, lightDir, right, up,
 		farView, farProjection, farViewProjection, farEye );
 
 	if( !GL_BeginShadowMap( size ))
 		return;
 
 	// Tile 0: high-resolution near cascade.
-	R_DrawEntityShadowCasters( nearView, nearProjection, nearEye, nearRadius );
+	// Use the far light-depth range to retain upstream casters whose shadows
+	// can reach receivers in the near cascade; the near projection still clips
+	// their light-space X/Y footprint to the high-resolution tile.
+	R_DrawEntityShadowCasters( nearView, nearProjection, nearEye, radius );
 
 	// Tile 1: broad-coverage far cascade.
 	if( !GL_SetShadowMapCascade( 1, size ))
