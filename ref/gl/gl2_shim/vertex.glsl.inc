@@ -38,7 +38,10 @@
 "#endif\n"
 "#if FEAT_SHADOW_MAP\n"
 "uniform mat4 uShadowMatrix;\n"
+"uniform mat4 uShadowMatrixFar;\n"
 "out vec4 vShadowCoord;\n"
+"out vec4 vShadowCoordFar;\n"
+"out vec3 vShadowWorldPosition;\n"
 "#endif\n"
 
 "\n"
@@ -49,6 +52,8 @@
 "gl_Position = uMVP * vec4(inPosition,1.0);\n"
 "#if FEAT_SHADOW_MAP\n"
 "vShadowCoord = uShadowMatrix * vec4(inPosition, 1.0);\n"
+"vShadowCoordFar = uShadowMatrixFar * vec4(inPosition, 1.0);\n"
+"vShadowWorldPosition = inPosition;\n"
 "#endif\n"
 
 "#if FEAT_FOG\n"
