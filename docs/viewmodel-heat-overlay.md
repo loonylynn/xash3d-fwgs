@@ -1,44 +1,47 @@
-# First-person weapon heat overlay
+# Procedural first-person weapon heat field
 
-Xash3D's studio renderer can draw an optional emissive heat overlay over the
-local first-person viewmodel. The base studio material and its lighting pass
-remain unchanged; the heat effect is a second pass over the same mesh using
-the original model UVs.
+Xash3D draws a procedural emissive field over the local first-person viewmodel.
+The field is anchored to studio attachment 0 (the muzzle-flash attachment) and
+travels backwards along the viewmodel's forward axis, toward the receiver and
+hands. It is independent of the model's texture UVs, so no per-texture TGA
+masks or painted heatmaps are required.
 
-## Heat-mask texture convention
+## Visual behavior
 
-For each viewmodel studio texture, an optional 32-bit TGA mask can be placed at:
+- At low heat, a short region around the muzzle begins to glow.
+- As heat rises, the emissive region propagates toward the receiver.
+- The maximum propagation stops before the rear of the viewmodel; a configurable
+  smooth axial falloff prevents the glow from spilling onto the arms.
+- A radial falloff around the muzzle-to-receiver axis keeps the effect localized
+  to the weapon instead of tinting the full viewmodel.
+- The color progresses from deep red through orange and yellow to near-white.
+- Opacity is zero at the weapon's restart threshold and increases continuously
+  toward maximum heat.
 
-`materials/<model path without .mdl>/<studio texture name>_heat.tga`
+The SDK continues to pass normalized heat and restart threshold through the
+existing `0x4854` viewmodel state contract.
 
-For example, a model named `models/v_example.mdl` with a studio texture named
-`weapon` can use:
+## Renderer controls
 
-`materials/models/v_example/weapon_heat.tga`
+- `r_viewmodel_heat 0|1` disables or enables the effect.
+- `r_viewmodel_heat_range` controls the maximum fraction of the muzzle-to-model
+  depth reached at full heat (default `0.82`).
+- `r_viewmodel_heat_radius` scales the barrel cross-section radius measured
+  from posed geometry near the muzzle (default `1.35`).
+- `r_viewmodel_heat_softness` controls the end fade width as a fraction of the
+  viewmodel depth (default `0.12`).
 
-The mask must use the exact same UV layout and dimensions as its corresponding
-studio texture. Keep RGB white (255, 255, 255) and use the alpha channel to
-paint where heat should appear:
+## Rendering paths
 
-- Alpha 0: no visible heat.
-- Partial alpha: soft/weak heat response.
-- Alpha 255: full heat response.
+When GL2Shim is active, a dedicated GLSL vertex/fragment variant interpolates
+the posed viewmodel position and evaluates the heat field per fragment. This
+keeps the propagation boundary smooth even on low-poly models.
 
-Use a smooth alpha falloff around heated areas. The heat mask is optional; if
-one is absent, that material receives no heat overlay.
+Without GL2Shim, the studio renderer evaluates the same field at its posed
+vertices and relies on normal smooth color interpolation as a compatibility
+fallback. The original diffuse texture and lighting pass remain untouched;
+the heat pass uses a white texture and additive blending. Third-person/world
+weapon models are excluded.
 
-## Runtime behavior
-
-The client DLL passes the active weapon's normalized heat and restart threshold
-to the viewmodel entity. The renderer uses that data only while drawing the
-local first-person viewmodel.
-
-The overlay color follows a warm gradient from deep red through orange and
-yellow to near-white at maximum heat. Opacity grows as the weapon approaches
-100% heat and fades back to zero at its configured restart threshold. This
-keeps the visual fade continuous when the weapon becomes usable again.
-
-The effect uses the renderer's existing fixed-function studio mesh path and
-does not require GLSL. The base weapon material, viewmodel depth, and world
-weapon models are not recolored. Set `r_viewmodel_heat 0` to disable the
-overlay globally, or `r_viewmodel_heat 1` to enable it.
+The model's attachment 0 is used as the muzzle origin when it exists. Models
+without attachments fall back to the forward-most point of their studio bounds.

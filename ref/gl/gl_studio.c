@@ -144,24 +144,26 @@ CVAR_DEFINE_AUTO( r_studio_specular, "0", FCVAR_GLCONFIG, "enable per-vertex stu
 CVAR_DEFINE_AUTO( r_studio_specular_strength, "0.15", FCVAR_GLCONFIG, "strength of studio specular highlights" );
 CVAR_DEFINE_AUTO( r_studio_specular_power, "24", FCVAR_GLCONFIG, "gloss exponent for studio specular highlights" );
 CVAR_DEFINE_AUTO( r_studio_specular_dlights, "1", FCVAR_GLCONFIG, "include local dynamic lights in studio specular highlights" );
-CVAR_DEFINE_AUTO( r_viewmodel_heat, "1", FCVAR_GLCONFIG, "draw the active weapon's masked heat gradient on its first-person viewmodel" );
+CVAR_DEFINE_AUTO( r_viewmodel_heat, "1", FCVAR_GLCONFIG, "draw a procedural muzzle-originating heat field on the first-person viewmodel" );
+CVAR_DEFINE_AUTO( r_viewmodel_heat_range, "0.82", FCVAR_GLCONFIG, "maximum fraction of the viewmodel depth reached by weapon heat" );
+CVAR_DEFINE_AUTO( r_viewmodel_heat_radius, "1.35", FCVAR_GLCONFIG, "weapon heat field radial radius multiplier" );
+CVAR_DEFINE_AUTO( r_viewmodel_heat_softness, "0.12", FCVAR_GLCONFIG, "weapon heat field end-fade width as a fraction of viewmodel depth" );
 static cvar_t			*cl_righthand = NULL;
 
 static r_studio_interface_t	*pStudioDraw;
 
-#define MAX_STUDIO_HEAT_TEXTURES 1024
 #define VIEWMODEL_HEAT_STATE_MARKER 0x4854
 
-typedef struct
+typedef struct studio_heat_field_s
 {
-	studiohdr_t *header;
-	int textureIndex;
-	int texture;
-} studio_heat_texture_t;
+	vec3_t origin;
+	vec3_t axis;
+	float params[4]; /* propagation length, radial limit, axial fade width, reserved */
+	float color[4];  /* emissive RGB and overall heat opacity */
+} studio_heat_field_t;
 
-static studio_heat_texture_t g_studioHeatTextures[MAX_STUDIO_HEAT_TEXTURES];
-static qboolean g_studioHeatOverlayActive = false;
-static byte g_studioHeatOverlayColor[4] = { 255, 64, 8, 0 };
+static qboolean g_studioHeatFallbackActive = false;
+static studio_heat_field_t g_studioHeatField;
 
 /* The client DLL owns authoritative RagdollPose snapshots and their freshness. */
 qboolean R_StudioHasClientRagdollPose( const cl_entity_t *entity )
@@ -5090,11 +5092,13 @@ static void R_StudioApplyDynamicSpecular( byte *color, int vertexIndex, int norm
 	}
 }
 
+static void R_StudioHeatVertexColor( const float position[3], byte color[4] );
+
 static void R_StudioSetColorArray( short *ptricmds, vec3_t *pstudionorms, byte *color )
 {
-	if( g_studioHeatOverlayActive )
+	if( g_studioHeatFallbackActive )
 	{
-		memcpy( color, g_studioHeatOverlayColor, sizeof( g_studioHeatOverlayColor ));
+		R_StudioHeatVertexColor( g_studio.verts[ptricmds[0]], color );
 		return;
 	}
 
@@ -5619,100 +5623,199 @@ static void R_StudioSubmitMesh( short *ptricmds, vec3_t *pstudionorms, float s, 
 	}
 }
 
-static int R_StudioGetHeatTexture( studiohdr_t *header, int textureIndex )
+static float R_StudioHeatSmoothStep( float edge0, float edge1, float value )
 {
-	if( !header || textureIndex < 0 || textureIndex >= header->numtextures )
-		return 0;
-
-	for( int i = 0; i < MAX_STUDIO_HEAT_TEXTURES; ++i )
-	{
-		if( g_studioHeatTextures[i].header == header &&
-			g_studioHeatTextures[i].textureIndex == textureIndex )
-			return g_studioHeatTextures[i].texture;
-	}
-
-	return 0;
+	if( edge1 <= edge0 )
+		return value >= edge1 ? 1.0f : 0.0f;
+	float t = Q_min( 1.0f, Q_max( 0.0f, ( value - edge0 ) / ( edge1 - edge0 )));
+	return t * t * ( 3.0f - 2.0f * t );
 }
 
-static qboolean R_StudioGetHeatOverlayColor( byte color[4] )
+static qboolean R_StudioBuildViewModelHeatField( studio_heat_field_t *field )
 {
 	static const float heatStops[5][3] =
 	{
-		{ 0.78f, 0.015f, 0.002f }, // deep red
-		{ 1.00f, 0.075f, 0.002f }, // red-orange
-		{ 1.00f, 0.30f, 0.008f }, // orange
-		{ 1.00f, 0.68f, 0.10f },  // yellow
-		{ 1.00f, 0.96f, 0.72f }   // hot white
+		{ 0.78f, 0.015f, 0.002f }, /* deep red */
+		{ 1.00f, 0.075f, 0.002f }, /* red-orange */
+		{ 1.00f, 0.30f, 0.008f }, /* orange */
+		{ 1.00f, 0.68f, 0.10f },  /* yellow */
+		{ 1.00f, 0.96f, 0.72f }   /* hot white */
 	};
-	float heat, restartThreshold, fade;
-	int segment;
+	float heat, restartThreshold, progress;
+	float maxDistance = 0.0f, fallbackRadius = 0.0f, nearMuzzleRadius = 0.0f;
+	int nearMuzzleVertices = 0;
 
-	if( !r_viewmodel_heat.value || !RI.currententity ||
+	if( !field || !r_viewmodel_heat.value || !RI.currententity ||
 		RI.currententity != tr.viewent ||
 		RI.currententity->curstate.rendermode != kRenderNormal ||
-		RI.currententity->curstate.iuser1 != VIEWMODEL_HEAT_STATE_MARKER )
+		RI.currententity->curstate.iuser1 != VIEWMODEL_HEAT_STATE_MARKER ||
+		!m_pStudioHeader || !m_pSubModel )
 		return false;
 
 	heat = Q_min( 1.0f, Q_max( 0.0f, RI.currententity->curstate.fuser1 ));
 	restartThreshold = Q_min( 0.99f, Q_max( 0.0f, RI.currententity->curstate.fuser2 ));
-
-	// The overlay reaches zero at the exact same heat threshold that unlocks
-	// the weapon, so its opacity never jumps back when firing becomes available.
 	if( heat <= restartThreshold )
 		return false;
 
-	fade = ( heat - restartThreshold ) / ( 1.0f - restartThreshold );
-	fade = Q_min( 0.78f, Q_max( 0.0f, fade * 0.78f ));
+	progress = ( heat - restartThreshold ) / ( 1.0f - restartThreshold );
+	progress = Q_min( 1.0f, Q_max( 0.0f, progress ));
+	if( progress <= 0.0001f )
+		return false;
 
-	segment = (int)( heat * 4.0f );
-	if( segment > 3 )
-		segment = 3;
+	/* The view direction gives a stable muzzle-to-receiver axis in posed space. */
+	VectorScale( RI.vforward, -1.0f, field->axis );
+	float axisLength = sqrtf( DotProduct( field->axis, field->axis ));
+	if( axisLength <= 0.0001f )
+		return false;
+	VectorScale( field->axis, 1.0f / axisLength, field->axis );
 
-	const float fraction = heat * 4.0f - segment;
-	for( int channel = 0; channel < 3; ++channel )
+	/* GoldSrc viewmodels use attachment 0 for the muzzle flash when available. */
+	if( m_pStudioHeader->numattachments > 0 )
 	{
-		const float value = heatStops[segment][channel] +
-			( heatStops[segment + 1][channel] - heatStops[segment][channel] ) * fraction;
-		color[channel] = (byte)( Q_min( 1.0f, Q_max( 0.0f, value )) * 255.0f + 0.5f );
+		VectorCopy( RI.currententity->attachment[0], field->origin );
+	}
+	else
+	{
+		float furthest = -999999.0f;
+		for( int corner = 0; corner < 8; ++corner )
+		{
+			vec3_t local, world;
+			for( int axis = 0; axis < 3; ++axis )
+				local[axis] = ( corner & BIT( axis )) ? m_pStudioHeader->bbmax[axis] : m_pStudioHeader->bbmin[axis];
+			Matrix3x4_VectorTransform( g_studio.rotationmatrix, local, world );
+			float projection = DotProduct( world, RI.vforward );
+			if( projection > furthest )
+			{
+				furthest = projection;
+				VectorCopy( world, field->origin );
+			}
+		}
 	}
 
-	color[3] = (byte)( fade * 255.0f + 0.5f );
-	return color[3] > 0;
+	/* Project transformed model bounds along the muzzle-to-hands direction. */
+	for( int corner = 0; corner < 8; ++corner )
+	{
+		vec3_t local, world, relative, radial;
+		for( int axis = 0; axis < 3; ++axis )
+			local[axis] = ( corner & BIT( axis )) ? m_pStudioHeader->bbmax[axis] : m_pStudioHeader->bbmin[axis];
+		Matrix3x4_VectorTransform( g_studio.rotationmatrix, local, world );
+		VectorSubtract( world, field->origin, relative );
+		float axial = DotProduct( relative, field->axis );
+		if( axial > maxDistance )
+			maxDistance = axial;
+		VectorMA( relative, -axial, field->axis, radial );
+		float radialDistance = sqrtf( DotProduct( radial, radial ));
+		if( radialDistance > fallbackRadius )
+			fallbackRadius = radialDistance;
+	}
+	if( maxDistance <= 0.5f )
+		return false;
+
+	/* Measure the barrel cross-section from posed vertices close to the muzzle. */
+	const float nearMuzzleLimit = maxDistance * 0.22f;
+	for( int vertex = 0; vertex < m_pSubModel->numverts; ++vertex )
+	{
+		vec3_t relative, radial;
+		VectorSubtract( g_studio.verts[vertex], field->origin, relative );
+		float axial = DotProduct( relative, field->axis );
+		if( axial < -0.5f || axial > nearMuzzleLimit )
+			continue;
+		VectorMA( relative, -axial, field->axis, radial );
+		float radialDistance = sqrtf( DotProduct( radial, radial ));
+		if( radialDistance > nearMuzzleRadius )
+			nearMuzzleRadius = radialDistance;
+		nearMuzzleVertices++;
+	}
+
+	float radius = nearMuzzleVertices >= 3 && nearMuzzleRadius > 0.1f ?
+		nearMuzzleRadius * r_viewmodel_heat_radius.value :
+		fallbackRadius * 0.20f * r_viewmodel_heat_radius.value;
+	radius = Q_max( 1.0f, radius );
+	radius = Q_min( maxDistance * 0.35f, radius );
+
+	/* The hot region expands backwards from the muzzle as heat accumulates. */
+	float maximumSpread = Q_min( 0.95f, Q_max( 0.10f, r_viewmodel_heat_range.value ));
+	float spread = 0.035f + ( maximumSpread - 0.035f ) * sqrtf( progress );
+	field->params[0] = maxDistance * spread;
+	field->params[1] = radius;
+	field->params[2] = Q_max( 0.5f,
+		maxDistance * Q_min( 0.35f, Q_max( 0.02f, r_viewmodel_heat_softness.value )));
+	field->params[3] = 0.0f;
+
+	int segment = (int)( heat * 4.0f );
+	if( segment > 3 )
+		segment = 3;
+	const float fraction = heat * 4.0f - segment;
+	for( int channel = 0; channel < 3; ++channel )
+		field->color[channel] = heatStops[segment][channel] +
+			( heatStops[segment + 1][channel] - heatStops[segment][channel] ) * fraction;
+	field->color[3] = 0.78f * progress;
+	return true;
+}
+
+static void R_StudioHeatVertexColor( const float position[3], byte color[4] )
+{
+	vec3_t relative, radial;
+	VectorSubtract( position, g_studioHeatField.origin, relative );
+	float axial = DotProduct( relative, g_studioHeatField.axis );
+	VectorMA( relative, -axial, g_studioHeatField.axis, radial );
+	float radialDistance = sqrtf( DotProduct( radial, radial ));
+	float radialFade = 1.0f - R_StudioHeatSmoothStep(
+		g_studioHeatField.params[1] * 0.80f,
+		g_studioHeatField.params[1], radialDistance );
+	float muzzleFade = R_StudioHeatSmoothStep(
+		-g_studioHeatField.params[2] * 0.25f, 0.0f, axial );
+	float propagationFade = 1.0f - R_StudioHeatSmoothStep(
+		Q_max( 0.0f, g_studioHeatField.params[0] - g_studioHeatField.params[2] ),
+		g_studioHeatField.params[0], axial );
+	float alpha = Q_min( 1.0f, Q_max( 0.0f,
+		g_studioHeatField.color[3] * radialFade * muzzleFade * propagationFade ));
+
+	for( int channel = 0; channel < 3; ++channel )
+		color[channel] = (byte)( Q_min( 1.0f, Q_max( 0.0f,
+			g_studioHeatField.color[channel] )) * 255.0f + 0.5f );
+	color[3] = (byte)( alpha * 255.0f + 0.5f );
 }
 
 static void R_StudioDrawHeatOverlay(
-	int heatTexture, int baseTextureIndex,
-	short *ptricmds, vec3_t *pstudionorms,
+	int baseTextureIndex, short *ptricmds, vec3_t *pstudionorms,
 	float s, float t, float shellscale )
 {
-	byte color[4];
+	studio_heat_field_t field;
+	qboolean shaderHeat = false;
 
-	if( !heatTexture ||
-		FBitSet( g_nFaceFlags, STUDIO_NF_CHROME | STUDIO_NF_ADDITIVE ) ||
-		!R_StudioGetHeatOverlayColor( color ))
+	if( FBitSet( g_nFaceFlags, STUDIO_NF_CHROME | STUDIO_NF_ADDITIVE ) ||
+		!R_StudioBuildViewModelHeatField( &field ))
 		return;
 
-	memcpy( g_studioHeatOverlayColor, color, sizeof( g_studioHeatOverlayColor ));
-	g_studioHeatOverlayActive = true;
-
-	// The mask's alpha channel selects where heat is visible. Additive
-	// blending makes the ramp look emissive while leaving the base material
-	// and its normal studio lighting untouched.
-	GL_Bind( XASH_TEXTURE0, heatTexture );
+	/* Draw a second emissive pass with a white texture; the field supplies color and opacity. */
+	GL_Bind( XASH_TEXTURE0, tr.whiteTexture );
 	pglTexEnvf( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
 	pglBlendFunc( GL_SRC_ALPHA, GL_ONE );
 	pglDepthMask( GL_FALSE );
 	pglEnable( GL_BLEND );
 
+#if !XASH_GL_STATIC
+	shaderHeat = GL2_SetViewmodelHeatEffect(
+		true, field.origin, field.axis, field.params, field.color );
+#endif
+	if( !shaderHeat )
+	{
+		g_studioHeatField = field;
+		g_studioHeatFallbackActive = true;
+	}
+
 	R_StudioSubmitMesh( ptricmds, pstudionorms, s, t, shellscale, 0 );
 
-	g_studioHeatOverlayActive = false;
+#if !XASH_GL_STATIC
+	if( shaderHeat )
+		GL2_SetViewmodelHeatEffect( false, NULL, NULL, NULL, NULL );
+#endif
+	g_studioHeatFallbackActive = false;
 	pglDepthMask( GL_TRUE );
 	pglDisable( GL_BLEND );
 	pglBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
 	pglTexEnvf( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
-
-	// Restore the diffuse/remapped texture before the next studio operation.
 	R_StudioSetupSkin( m_pStudioHeader, baseTextureIndex );
 }
 
@@ -5937,10 +6040,8 @@ static void R_StudioDrawPoints( void )
 			!FBitSet( g_nFaceFlags, STUDIO_NF_CHROME | STUDIO_NF_ADDITIVE ))
 		{
 			const int textureIndex = pskinref[pmesh->skinref];
-			const int heatTexture = R_StudioGetHeatTexture( m_pStudioHeader, textureIndex );
 			R_StudioDrawHeatOverlay(
-				heatTexture, textureIndex,
-				ptricmds, pstudionorms, s, t, shellscale );
+				textureIndex, ptricmds, pstudionorms, s, t, shellscale );
 		}
 
 		r_stats.c_studio_polys += pmesh->numtris;
@@ -7217,7 +7318,7 @@ R_StudioLoadTexture
 load model texture with unique name
 ====================
 */
-static void R_StudioLoadTexture( model_t *mod, studiohdr_t *phdr, mstudiotexture_t *ptexture, int textureIndex )
+static void R_StudioLoadTexture( model_t *mod, studiohdr_t *phdr, mstudiotexture_t *ptexture )
 {
 	int		flags = 0;
 	char		texname[128], name[128], mdlname[128];
@@ -7314,46 +7415,6 @@ static void R_StudioLoadTexture( model_t *mod, studiohdr_t *phdr, mstudiotexture
 		// duplicate texnum for easy acess
 		tx->gl_texturenum = ptexture->index;
 	}
-
-	// Optional alpha mask for the viewmodel's heat pass. It uses the same UV
-	// layout as this studio texture and is loaded through the material VFS.
-	if( Mod_AllowMaterials() && !FBitSet( ptexture->flags, STUDIO_NF_COLORMAP ) )
-	{
-		int cacheSlot = -1;
-		for( int i = 0; i < MAX_STUDIO_HEAT_TEXTURES; ++i )
-		{
-			if( g_studioHeatTextures[i].header == phdr &&
-				g_studioHeatTextures[i].textureIndex == textureIndex )
-			{
-				cacheSlot = i;
-				break;
-			}
-			if( cacheSlot < 0 && !g_studioHeatTextures[i].header )
-				cacheSlot = i;
-		}
-
-		if( cacheSlot >= 0 )
-		{
-			studio_heat_texture_t *heatTexture = &g_studioHeatTextures[cacheSlot];
-			char heatName[128];
-
-			Q_snprintf( heatName, sizeof( heatName ), "%s_heat", name );
-			if( heatTexture->texture )
-				GL_FreeTexture( heatTexture->texture );
-			heatTexture->header = phdr;
-			heatTexture->textureIndex = textureIndex;
-			heatTexture->texture = 0;
-
-			Q_snprintf( texname, sizeof( texname ),
-				"materials/%s/%s.tga", mdlname, heatName );
-			if( gEngfuncs.fsapi && gEngfuncs.fsapi->FileExists( texname, false ))
-			{
-				const int loadedTexture = GL_LoadTexture( texname, NULL, 0, TF_FORCE_COLOR );
-				if( loadedTexture && loadedTexture != tr.defaultTexture )
-					heatTexture->texture = loadedTexture;
-			}
-		}
-	}
 }
 
 /*
@@ -7372,7 +7433,7 @@ void Mod_StudioLoadTextures( model_t *mod, void *data )
 	if( phdr->textureindex > 0 )
 	{
 		for( int i = 0; i < phdr->numtextures; i++ )
-			R_StudioLoadTexture( mod, phdr, &ptexture[i], i );
+			R_StudioLoadTexture( mod, phdr, &ptexture[i] );
 	}
 }
 
@@ -7389,17 +7450,6 @@ void Mod_StudioUnloadTextures( void *data )
 		return;
 
 	mstudiotexture_t *ptexture = (mstudiotexture_t *)(((byte *)phdr) + phdr->textureindex);
-
-	// release optional heat masks belonging to this studio header
-	for( int i = 0; i < MAX_STUDIO_HEAT_TEXTURES; ++i )
-	{
-		if( g_studioHeatTextures[i].header != phdr )
-			continue;
-
-		if( g_studioHeatTextures[i].texture )
-			GL_FreeTexture( g_studioHeatTextures[i].texture );
-		memset( &g_studioHeatTextures[i], 0, sizeof( g_studioHeatTextures[i] ));
-	}
 
 	// release all textures
 	for( int i = 0; i < phdr->numtextures; i++ )

@@ -58,6 +58,7 @@ enum gl2wrap_flag_e
 	GL2_FLAG_NORMAL,                    // 64
 	GL2_FLAG_FILM_GRAIN,                // 128
 	GL2_FLAG_BLOOM,                     // 256
+	GL2_FLAG_VIEWMODEL_HEAT,             // 512
 	GL2_FLAG_MAX
 };
 
@@ -78,6 +79,10 @@ typedef struct
 	GLint uBloomThreshold;
 	GLint uBloomExtract;
 	GLint uBloomOffset;
+	GLint uHeatOrigin;
+	GLint uHeatAxis;
+	GLint uHeatParams;
+	GLint uHeatColor;
 	GLint ufog;
 	GLint ufogparams;
 	GLint uMVP;
@@ -115,6 +120,11 @@ static struct
 	GLfloat film_grain_softness;
 	GLfloat film_grain_frame;
 	qboolean bloom;
+	qboolean viewmodel_heat;
+	GLfloat heat_origin[3];
+	GLfloat heat_axis[3];
+	GLfloat heat_params[4];
+	GLfloat heat_color[4];
 	GLfloat bloom_threshold;
 	GLfloat bloom_extract;
 	GLfloat bloom_offset[2];
@@ -177,6 +187,7 @@ static const char *gl2wrap_flag_name[GL2_FLAG_MAX] =
 	"ATTR_NORMAL",
 	"FEAT_FILM_GRAIN",
 	"FEAT_BLOOM",
+	"FEAT_VIEWMODEL_HEAT",
 };
 
 static const char *gl2wrap_attr_name[GL2_ATTR_MAX] =
@@ -396,6 +407,10 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	prog->uBloomThreshold = pglGetUniformLocationARB( glprog, "uBloomThreshold" );
 	prog->uBloomExtract = pglGetUniformLocationARB( glprog, "uBloomExtract" );
 	prog->uBloomOffset = pglGetUniformLocationARB( glprog, "uBloomOffset" );
+	prog->uHeatOrigin = pglGetUniformLocationARB( glprog, "uHeatOrigin" );
+	prog->uHeatAxis = pglGetUniformLocationARB( glprog, "uHeatAxis" );
+	prog->uHeatParams = pglGetUniformLocationARB( glprog, "uHeatParams" );
+	prog->uHeatColor = pglGetUniformLocationARB( glprog, "uHeatColor" );
 	prog->ufog   = pglGetUniformLocationARB( glprog, "uFog" );
 	prog->ufogparams = pglGetUniformLocationARB( glprog, "uFogParams" );
 	prog->uMVP   = pglGetUniformLocationARB( glprog, "uMVP" );
@@ -498,6 +513,17 @@ static gl2wrap_prog_t *GL2_SetProg( const GLuint flags )
 				pglUniform1fARB( prog->uBloomExtract, gl2wrap.bloom_extract );
 			if( prog->uBloomOffset >= 0 )
 				pglUniform2fARB( prog->uBloomOffset, gl2wrap.bloom_offset[0], gl2wrap.bloom_offset[1] );
+		}
+		if( FBitSet( prog->flags, BIT( GL2_FLAG_VIEWMODEL_HEAT )))
+		{
+			if( prog->uHeatOrigin >= 0 )
+				pglUniform3fvARB( prog->uHeatOrigin, 1, gl2wrap.heat_origin );
+			if( prog->uHeatAxis >= 0 )
+				pglUniform3fvARB( prog->uHeatAxis, 1, gl2wrap.heat_axis );
+			if( prog->uHeatParams >= 0 )
+				pglUniform4fvARB( prog->uHeatParams, 1, gl2wrap.heat_params );
+			if( prog->uHeatColor >= 0 )
+				pglUniform4fvARB( prog->uHeatColor, 1, gl2wrap.heat_color );
 		}
 		GL2_UpdateMVP( prog );
 	}
@@ -908,6 +934,8 @@ static void APIENTRY GL2_Begin( GLenum prim )
 		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_FILM_GRAIN ));
 	if( gl2wrap.bloom )
 		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_BLOOM ));
+	if( gl2wrap.viewmodel_heat )
+		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_VIEWMODEL_HEAT ));
 }
 
 /*
@@ -1133,6 +1161,31 @@ qboolean GL2_SetBloomEffect( qboolean enabled, float threshold, float extract, f
 	gl2wrap.bloom_extract = bound( 0.0f, extract, 1.0f );
 	gl2wrap.bloom_offset[0] = offsetX;
 	gl2wrap.bloom_offset[1] = offsetY;
+	return true;
+}
+
+qboolean GL2_SetViewmodelHeatEffect(
+	qboolean enabled, const float origin[3], const float axis[3],
+	const float params[4], const float color[4] )
+{
+	if( !gl2wrap_init )
+		return false;
+
+	GL2_FlushPrims();
+	if( enabled )
+	{
+		const GLuint flags = BIT( GL2_ATTR_POS ) | BIT( GL2_FLAG_VIEWMODEL_HEAT );
+		if( !origin || !axis || !params || !color || !GL2_GetProg( flags ))
+			return false;
+
+		VectorCopy( origin, gl2wrap.heat_origin );
+		VectorCopy( axis, gl2wrap.heat_axis );
+		memcpy( gl2wrap.heat_params, params, sizeof( gl2wrap.heat_params ));
+		memcpy( gl2wrap.heat_color, color, sizeof( gl2wrap.heat_color ));
+	}
+
+	gl2wrap.viewmodel_heat = enabled;
+	gl2wrap.uchanged = GL_TRUE;
 	return true;
 }
 
@@ -1767,6 +1820,8 @@ static void GL2_SetupArrays( GLuint start, GLuint end )
 		SetBits( flags, BIT( GL2_FLAG_ALPHA_TEST ));
 	if( gl2wrap_state.fog )
 		SetBits( flags, BIT( GL2_FLAG_FOG ));
+	if( gl2wrap.viewmodel_heat )
+		SetBits( flags, BIT( GL2_FLAG_VIEWMODEL_HEAT ));
 	gl2wrap_prog_t *prog = GL2_SetProg( flags );// | GL2_ATTR_TEXCOORD0 );
 	if( !prog )
 		return;
