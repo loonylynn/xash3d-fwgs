@@ -149,7 +149,7 @@ static cvar_t			*cl_righthand = NULL;
 
 static r_studio_interface_t	*pStudioDraw;
 
-#define MAX_STUDIO_HEAT_TEXTURES 4096
+#define MAX_STUDIO_HEAT_TEXTURES 1024
 #define VIEWMODEL_HEAT_STATE_MARKER 0x4854
 
 typedef struct
@@ -7337,6 +7337,8 @@ static void R_StudioLoadTexture( model_t *mod, studiohdr_t *phdr, mstudiotexture
 			char heatName[128];
 
 			Q_snprintf( heatName, sizeof( heatName ), "%s_heat", name );
+			if( heatTexture->texture )
+				GL_FreeTexture( heatTexture->texture );
 			heatTexture->header = phdr;
 			heatTexture->textureIndex = textureIndex;
 			heatTexture->texture = 0;
