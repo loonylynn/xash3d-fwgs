@@ -7346,7 +7346,11 @@ static void R_StudioLoadTexture( model_t *mod, studiohdr_t *phdr, mstudiotexture
 			Q_snprintf( texname, sizeof( texname ),
 				"materials/%s/%s.tga", mdlname, heatName );
 			if( gEngfuncs.fsapi && gEngfuncs.fsapi->FileExists( texname, false ))
-				heatTexture->texture = GL_LoadTexture( texname, NULL, 0, TF_FORCE_COLOR );
+			{
+				const int loadedTexture = GL_LoadTexture( texname, NULL, 0, TF_FORCE_COLOR );
+				if( loadedTexture && loadedTexture != tr.defaultTexture )
+					heatTexture->texture = loadedTexture;
+			}
 		}
 	}
 }
