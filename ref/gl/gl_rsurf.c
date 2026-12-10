@@ -3784,8 +3784,8 @@ static void R_DrawWorldTopView( mnode_t *node, uint clipflags )
 ================
 R_RenderWorldShadowMap
 
-Build a camera-centered directional depth map from eligible NPC Studio models,
-then apply it once as a multiplicative overlay to the visible world receivers.
+Build near and far camera-centered directional depth maps in an atlas,
+then apply them in one multiplicative overlay pass to visible world receivers.
 
 This is an independent Xash implementation. Its depth-pass/PCF architecture
 was informed by ioquake3 Renderer2's GPL-2.0-or-later sun-shadow implementation;
