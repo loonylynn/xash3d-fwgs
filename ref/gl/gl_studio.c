@@ -5834,7 +5834,6 @@ static void R_StudioDrawHeatOverlay(
 	const qboolean masked = FBitSet( g_nFaceFlags, STUDIO_NF_MASKED );
 
 	if( FBitSet( g_nFaceFlags, STUDIO_NF_ADDITIVE ) ||
-		( !debugHeat && FBitSet( g_nFaceFlags, STUDIO_NF_CHROME )) ||
 		!R_StudioBuildViewModelHeatField( &field ))
 		return;
 
@@ -6197,9 +6196,7 @@ static void R_StudioDrawPoints( void )
 		if(( RI.currententity == tr.viewent ||
 			( r_viewmodel_heat_debug.value > 0.0f && tr.viewent &&
 			  RI.currententity->index == tr.viewent->index )) &&
-			!FBitSet( g_nFaceFlags, STUDIO_NF_ADDITIVE ) &&
-			( r_viewmodel_heat_debug.value > 0.0f ||
-			  !FBitSet( g_nFaceFlags, STUDIO_NF_CHROME )))
+			!FBitSet( g_nFaceFlags, STUDIO_NF_ADDITIVE ))
 		{
 			const int textureIndex = pskinref[pmesh->skinref];
 			R_StudioDrawHeatOverlay(
