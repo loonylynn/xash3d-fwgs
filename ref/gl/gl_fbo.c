@@ -45,6 +45,7 @@ typedef struct
 {
 	GLint framebuffer;
 	GLint viewport[4];
+	GLint scissorBox[4];
 	GLint drawBuffer;
 	GLint readBuffer;
 	GLint depthFunc;
@@ -248,7 +249,8 @@ static qboolean GL_CreateRenderTarget( gl_rendertarget_t *rt, const char *name, 
 
 static qboolean GL_EnsureShadowMap( int size )
 {
-	if( size < 128 || size > 4096 )
+	// The atlas has two square cascades arranged side by side.
+	if( size < 512 || size > 4096 || ( size & 1 ))
 		return false;
 
 	if( s_shadowMapFBO && s_shadowMapTexture && s_shadowMapSize == size )
@@ -283,7 +285,7 @@ static qboolean GL_EnsureShadowMap( int size )
 	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
 	pglTexImage2D(
 		GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24,
-		size, size, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL );
+		size, size / 2, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL );
 
 	GLint previousFramebuffer = 0;
 	pglGetIntegerv( GL_FRAMEBUFFER_BINDING, &previousFramebuffer );
@@ -325,6 +327,7 @@ qboolean GL_BeginShadowMap( int size )
 	memset( &s_shadowMapSaved, 0, sizeof( s_shadowMapSaved ));
 	pglGetIntegerv( GL_FRAMEBUFFER_BINDING, &s_shadowMapSaved.framebuffer );
 	pglGetIntegerv( GL_VIEWPORT, s_shadowMapSaved.viewport );
+	pglGetIntegerv( GL_SCISSOR_BOX, s_shadowMapSaved.scissorBox );
 	pglGetIntegerv( GL_DRAW_BUFFER, &s_shadowMapSaved.drawBuffer );
 	pglGetIntegerv( GL_READ_BUFFER, &s_shadowMapSaved.readBuffer );
 	pglGetIntegerv( GL_DEPTH_FUNC, &s_shadowMapSaved.depthFunc );
@@ -344,7 +347,7 @@ qboolean GL_BeginShadowMap( int size )
 	pglBindFramebuffer( GL_FRAMEBUFFER, s_shadowMapFBO );
 	pglDrawBuffer( GL_NONE );
 	pglReadBuffer( GL_NONE );
-	pglViewport( 0, 0, size, size );
+	pglViewport( 0, 0, size / 2, size / 2 );
 	pglColorMask( GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE );
 	pglEnable( GL_DEPTH_TEST );
 	pglDepthMask( GL_TRUE );
@@ -356,10 +359,29 @@ qboolean GL_BeginShadowMap( int size )
 	pglDisable( GL_STENCIL_TEST );
 	pglDisable( GL_POLYGON_OFFSET_FILL );
 	GL_Cull( GL_NONE );
+	s_shadowMapSaved.active = true;
+	if( !GL_SetShadowMapCascade( 0, size ))
+	{
+		GL_EndShadowMap();
+		return false;
+	}
+	return true;
+}
+
+
+qboolean GL_SetShadowMapCascade( int cascade, int atlasSize )
+{
+	if( !s_shadowMapSaved.active || atlasSize != s_shadowMapSize ||
+		cascade < 0 || cascade > 1 )
+		return false;
+
+	const int tileSize = atlasSize / 2;
+	const int tileX = cascade * tileSize;
+	pglViewport( tileX, 0, tileSize, tileSize );
+	pglScissor( tileX, 0, tileSize, tileSize );
+	pglEnable( GL_SCISSOR_TEST );
 	pglClearDepth( 1.0 );
 	pglClear( GL_DEPTH_BUFFER_BIT );
-
-	s_shadowMapSaved.active = true;
 	return true;
 }
 
@@ -375,6 +397,9 @@ void GL_EndShadowMap( void )
 	pglViewport(
 		s_shadowMapSaved.viewport[0], s_shadowMapSaved.viewport[1],
 		s_shadowMapSaved.viewport[2], s_shadowMapSaved.viewport[3] );
+	pglScissor(
+		s_shadowMapSaved.scissorBox[0], s_shadowMapSaved.scissorBox[1],
+		s_shadowMapSaved.scissorBox[2], s_shadowMapSaved.scissorBox[3] );
 
 	pglColorMask(
 		s_shadowMapSaved.colorWrite[0], s_shadowMapSaved.colorWrite[1],
