@@ -2608,14 +2608,6 @@ bloom_cleanup:
 ================
 GL_ApplySunShafts
 
-Depth-masked radial light scattering from the directional sun. A low-resolution
-scene/depth sample avoids CPU readback and keeps the pass inexpensive.
-================
-*/
-/*
-================
-GL_ApplySunShafts
-
 PrimeXT sunshafts pipeline adapted to Xash3D:
 depth/luminance mask -> horizontal Gaussian blur -> vertical Gaussian
 blur -> 32-sample radial gather with PrimeXT's soft-light composition.
