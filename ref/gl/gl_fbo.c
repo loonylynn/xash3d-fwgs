@@ -749,6 +749,116 @@ static qboolean GL_EnsureBloomResources( int width, int height )
 
 /*
 ================
+GL_FreeSunShaftsResources
+================
+*/
+static void GL_FreeSunShaftsResources( void )
+{
+	GL_FreeRenderTarget( &tr.targets.sunshafts[0] );
+	GL_FreeRenderTarget( &tr.targets.sunshafts[1] );
+
+	if( tr.targets.sunshafts_depth_fbo )
+		pglDeleteFramebuffers( 1, &tr.targets.sunshafts_depth_fbo );
+	if( tr.targets.sunshafts_depth_texture )
+		pglDeleteTextures( 1, &tr.targets.sunshafts_depth_texture );
+
+	tr.targets.sunshafts_depth_fbo = 0;
+	tr.targets.sunshafts_depth_texture = 0;
+	tr.targets.sunshafts_depth_width = 0;
+	tr.targets.sunshafts_depth_height = 0;
+	tr.targets.sunshafts_width = 0;
+	tr.targets.sunshafts_height = 0;
+	tr.targets.sunshafts_failed = false;
+}
+
+
+static qboolean GL_EnsureSunShaftsResources( int width, int height, int depthWidth, int depthHeight )
+{
+	if( width < 1 || height < 1 || depthWidth < 1 || depthHeight < 1 )
+		return false;
+
+	if( tr.targets.sunshafts_failed )
+		return false;
+
+	if( tr.targets.sunshafts[0].fbo && tr.targets.sunshafts[0].texnum &&
+		tr.targets.sunshafts[1].fbo && tr.targets.sunshafts[1].texnum &&
+		tr.targets.sunshafts_depth_fbo && tr.targets.sunshafts_depth_texture &&
+		tr.targets.sunshafts_width == width && tr.targets.sunshafts_height == height &&
+		tr.targets.sunshafts_depth_width == depthWidth &&
+		tr.targets.sunshafts_depth_height == depthHeight )
+		return true;
+
+	GL_FreeSunShaftsResources();
+
+	if( !GL_CreateRenderTarget(
+			&tr.targets.sunshafts[0], "*fbo_sunshafts_mask",
+			width, height, 0, RT_COLOR_TEXTURE ) ||
+		!GL_CreateRenderTarget(
+			&tr.targets.sunshafts[1], "*fbo_sunshafts_radial",
+			width, height, 0, RT_COLOR_TEXTURE ) )
+	{
+		GL_FreeSunShaftsResources();
+		tr.targets.sunshafts_failed = true;
+		gEngfuncs.Con_Printf( S_WARN "Sun shafts: couldn't create %dx%d reduced-resolution targets\n", width, height );
+		return false;
+	}
+
+	GL_SelectTexture( XASH_TEXTURE0 );
+	GLint previousTexture = 0;
+	pglGetIntegerv( GL_TEXTURE_BINDING_2D, &previousTexture );
+
+	pglGenTextures( 1, &tr.targets.sunshafts_depth_texture );
+	if( !tr.targets.sunshafts_depth_texture )
+	{
+		GL_FreeSunShaftsResources();
+		tr.targets.sunshafts_failed = true;
+		gEngfuncs.Con_Printf( S_WARN "Sun shafts: couldn't allocate scene depth texture\n" );
+		return false;
+	}
+
+	pglBindTexture( GL_TEXTURE_2D, tr.targets.sunshafts_depth_texture );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+	pglTexImage2D(
+		GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24,
+		depthWidth, depthHeight, 0,
+		GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL );
+
+	pglGenFramebuffers( 1, &tr.targets.sunshafts_depth_fbo );
+	pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.sunshafts_depth_fbo );
+	pglFramebufferTexture2D(
+		GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D,
+		tr.targets.sunshafts_depth_texture, 0 );
+	pglDrawBuffer( GL_NONE );
+	pglReadBuffer( GL_NONE );
+
+	GLenum status = pglCheckFramebufferStatus( GL_FRAMEBUFFER );
+	pglBindFramebuffer( GL_FRAMEBUFFER, 0 );
+	pglBindTexture( GL_TEXTURE_2D, previousTexture );
+	glState.currentTextures[0] = 0;
+	glState.currentTextureTargets[0] = GL_TEXTURE_2D;
+	GL_SelectTexture( XASH_TEXTURE0 );
+
+	if( !tr.targets.sunshafts_depth_fbo || status != GL_FRAMEBUFFER_COMPLETE )
+	{
+		GL_FreeSunShaftsResources();
+		tr.targets.sunshafts_failed = true;
+		gEngfuncs.Con_Printf( S_WARN "Sun shafts: depth texture framebuffer is incomplete (0x%x)\n", status );
+		return false;
+	}
+
+	tr.targets.sunshafts_width = width;
+	tr.targets.sunshafts_height = height;
+	tr.targets.sunshafts_depth_width = depthWidth;
+	tr.targets.sunshafts_depth_height = depthHeight;
+	return true;
+}
+
+
+/*
+================
 GL_FreeRenderTargets
 
 deletes all render targets, rendering goes directly to the window afterwards
@@ -757,6 +867,7 @@ deletes all render targets, rendering goes directly to the window afterwards
 void GL_FreeRenderTargets( void )
 {
 	GL_FreeBloomResources();
+	GL_FreeSunShaftsResources();
 	GL_FreeFilmGrainResources();
 	GL_FreeClassicDOFResources();
 	GL_FreeTemporalResources();
@@ -842,11 +953,18 @@ void GL_CheckRenderTargets( void )
 	qboolean dofWanted = r_classic_dof.value > 0.0001f;
 	qboolean grainWanted = r_film_grain.value > 0.0001f;
 	qboolean bloomWanted = r_bloom.value > 0.0001f;
-	qboolean wanted = scale != 1.0f || blurWanted || dofWanted || grainWanted || bloomWanted;
+#if XASH_GL_STATIC
+	qboolean sunshaftsWanted = false;
+#else
+	qboolean sunshaftsWanted = r_sunshafts.value > 0.0001f;
+#endif
+	qboolean wanted = scale != 1.0f || blurWanted || dofWanted || grainWanted || bloomWanted || sunshaftsWanted;
 
 	GL_GetWindowSize( &width, &height );
 	const int bloomHeight = Q_min( height, Q_max( 1, Q_rint( r_bloom_resolution.value * 0.75f )));
 	const int bloomWidth = Q_min( width, Q_max( 1, Q_rint( (float)width * bloomHeight / Q_max( height, 1 ))));
+	const int sunshaftsHeight = Q_min( height, Q_max( 64, Q_min( 512, Q_rint( r_sunshafts_resolution.value ))));
+	const int sunshaftsWidth = Q_min( width, Q_max( 1, Q_rint( (float)width * sunshaftsHeight / Q_max( height, 1 ))));
 
         if( !blurWanted )
 		GL_FreeTemporalResources();
@@ -859,6 +977,9 @@ void GL_CheckRenderTargets( void )
 
 	if( !bloomWanted )
 		GL_FreeBloomResources();
+
+	if( !sunshaftsWanted )
+		GL_FreeSunShaftsResources();
 
 	if( FBitSet( r_scene_scale.flags, FCVAR_CHANGED ))
 	{
@@ -891,6 +1012,8 @@ void GL_CheckRenderTargets( void )
 			GL_EnsureFilmGrainSource( width, height );
 		if( bloomWanted )
 			GL_EnsureBloomResources( bloomWidth, bloomHeight );
+		if( sunshaftsWanted )
+			GL_EnsureSunShaftsResources( sunshaftsWidth, sunshaftsHeight, scene_width, scene_height );
 
 		pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
 		glState.sceneTargetDrawn = false;
@@ -930,6 +1053,8 @@ void GL_CheckRenderTargets( void )
 		GL_EnsureFilmGrainSource( width, height );
 	if( bloomWanted )
 		GL_EnsureBloomResources( bloomWidth, bloomHeight );
+	if( sunshaftsWanted )
+		GL_EnsureSunShaftsResources( sunshaftsWidth, sunshaftsHeight, scene_width, scene_height );
 	gEngfuncs.Con_Reportf( "%s: scene %dx%d (%dx MSAA), screen %dx%d\n", __func__, scene_width, scene_height, samples, width, height );
 
 	pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
@@ -2361,6 +2486,177 @@ static void GL_DrawBloomComposite( const gl_rendertarget_t *source, int width, i
 	GL_SelectTexture( XASH_TEXTURE0 );
 }
 
+#if !XASH_GL_STATIC
+static qboolean GL_CaptureSunShaftsDepth( void )
+{
+	const gl_rendertarget_t *scene = &tr.targets.scene;
+	const GLuint sourceFBO = tr.targets.msaa.fbo ? tr.targets.msaa.fbo : scene->fbo;
+
+	if( !sourceFBO || !tr.targets.sunshafts_depth_fbo ||
+		!tr.targets.sunshafts_depth_texture ||
+		scene->width != tr.targets.sunshafts_depth_width ||
+		scene->height != tr.targets.sunshafts_depth_height )
+		return false;
+
+	if( GL_Support( GL_FRAMEBUFFER_BLIT_EXT ))
+	{
+		pglBindFramebuffer( GL_READ_FRAMEBUFFER, sourceFBO );
+		pglBindFramebuffer( GL_DRAW_FRAMEBUFFER, tr.targets.sunshafts_depth_fbo );
+		pglBlitFramebuffer(
+			0, 0, scene->width, scene->height,
+			0, 0, scene->width, scene->height,
+			GL_DEPTH_BUFFER_BIT, GL_NEAREST );
+	}
+	else
+	{
+		if( tr.targets.msaa.fbo )
+			return false;
+
+		pglBindFramebuffer( GL_FRAMEBUFFER, sourceFBO );
+		GL_SelectTexture( XASH_TEXTURE0 );
+		pglBindTexture( GL_TEXTURE_2D, tr.targets.sunshafts_depth_texture );
+		pglCopyTexSubImage2D(
+			GL_TEXTURE_2D, 0, 0, 0, 0, 0,
+			scene->width, scene->height );
+		glState.currentTextures[0] = 0;
+		glState.currentTextureTargets[0] = GL_TEXTURE_2D;
+	}
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
+	return true;
+}
+
+#endif
+
+void GL_ApplySunShafts( void )
+{
+#if XASH_GL_STATIC
+	return;
+#else
+	const gl_rendertarget_t *screen = &tr.targets.screen;
+	const gl_rendertarget_t *mask = &tr.targets.sunshafts[0];
+	const gl_rendertarget_t *radial = &tr.targets.sunshafts[1];
+	vec3_t sunDirection;
+	float sunLength, forward, tanHalfFovX, tanHalfFovY;
+	float sunX, sunY;
+	float intensity;
+	GLint oldCull = glState.faceCull;
+	matrix4x4 projection, modelview;
+	qboolean effectActive = false;
+
+	if( r_sunshafts.value <= 0.0001f ||
+		!GL_RenderTargetsActive() ||
+		tr.targets.sunshafts_failed ||
+		!screen->fbo || !screen->texnum ||
+		!mask->fbo || !mask->texnum ||
+		!radial->fbo || !radial->texnum ||
+		!tr.targets.sunshafts_depth_fbo ||
+		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW | RF_DRAW_OVERVIEW ) ||
+		!FBitSet( RI.rvp.flags, RF_DRAW_WORLD ) ||
+		tr.rotation != 0 )
+		return;
+
+	intensity = bound( 0.0f, r_sunshafts_intensity.value, 1.0f );
+	if( intensity <= 0.0001f )
+		return;
+
+	// r_shadowmap_sun_* describes light travel direction (sun to scene).
+	VectorSet(
+		sunDirection,
+		-r_shadowmap_sun_x.value,
+		-r_shadowmap_sun_y.value,
+		-r_shadowmap_sun_z.value );
+
+	sunLength = sqrtf( DotProduct( sunDirection, sunDirection ));
+	if( sunLength <= 0.0001f )
+		return;
+	VectorScale( sunDirection, 1.0f / sunLength, sunDirection );
+
+	forward = DotProduct( sunDirection, RI.vforward );
+	if( forward <= 0.01f )
+		return;
+
+	tanHalfFovX = tanf( RI.rvp.fov_x * M_PI_F / 360.0f );
+	tanHalfFovY = tanf( RI.rvp.fov_y * M_PI_F / 360.0f );
+	if( tanHalfFovX <= 0.0001f || tanHalfFovY <= 0.0001f )
+		return;
+
+	// GL_DrawTargetQuad maps the top edge of the image to texture V=1.
+	sunX = 0.5f + DotProduct( sunDirection, RI.vright ) / ( 2.0f * forward * tanHalfFovX );
+	sunY = 0.5f + DotProduct( sunDirection, RI.vup ) / ( 2.0f * forward * tanHalfFovY );
+
+	if( sunX < -0.75f || sunX > 1.75f || sunY < -0.75f || sunY > 1.75f )
+		return;
+
+	GL_BindScreenTarget();
+	if( !GL_CaptureSunShaftsDepth() )
+	{
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+		return;
+	}
+
+	// The depth sampler is fixed to texture unit 1 by the GL2 shim program.
+	GL_SelectTexture( XASH_TEXTURE0 + 1 );
+	pglBindTexture( GL_TEXTURE_2D, tr.targets.sunshafts_depth_texture );
+	glState.currentTextures[glState.activeTMU] = 0;
+	glState.currentTextureTargets[glState.activeTMU] = GL_TEXTURE_2D;
+	GL_SelectTexture( XASH_TEXTURE0 );
+
+	pglDisable( GL_SCISSOR_TEST );
+	pglDisable( GL_STENCIL_TEST );
+
+	if( !GL2_SetSunShaftsEffect(
+			true, 0, sunX, sunY,
+			r_sunshafts_threshold.value, r_sunshafts_depth.value ))
+		goto sunshafts_cleanup;
+
+	effectActive = true;
+	pglBindFramebuffer( GL_FRAMEBUFFER, mask->fbo );
+	GL_DrawTargetQuad( screen, 0, 0, mask->width, mask->height, GL_LINEAR, 1.0f );
+	GL2_SetSunShaftsEffect( false, 0, sunX, sunY,
+		r_sunshafts_threshold.value, r_sunshafts_depth.value );
+	effectActive = false;
+
+	if( !GL2_SetSunShaftsEffect(
+			true, 1, sunX, sunY,
+			r_sunshafts_threshold.value, r_sunshafts_depth.value ))
+		goto sunshafts_cleanup;
+
+	effectActive = true;
+	pglBindFramebuffer( GL_FRAMEBUFFER, radial->fbo );
+	GL_DrawTargetQuad( mask, 0, 0, radial->width, radial->height, GL_LINEAR, 1.0f );
+	GL2_SetSunShaftsEffect( false, 1, sunX, sunY,
+		r_sunshafts_threshold.value, r_sunshafts_depth.value );
+	effectActive = false;
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	GL_DrawBloomComposite( radial, screen->width, screen->height, intensity );
+
+sunshafts_cleanup:
+	if( effectActive )
+		GL2_SetSunShaftsEffect( false, 0, sunX, sunY,
+			r_sunshafts_threshold.value, r_sunshafts_depth.value );
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	pglViewport( 0, 0, screen->width, screen->height );
+	Matrix4x4_CreateOrtho( projection, 0, screen->width, screen->height, 0, -99999, 99999 );
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( projection );
+	Matrix4x4_LoadIdentity( modelview );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( modelview );
+
+	pglDisable( GL_BLEND );
+	pglEnable( GL_DEPTH_TEST );
+	pglDepthMask( GL_TRUE );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	GL_Cull( oldCull );
+	GL_CleanupAllTextureUnits();
+	GL_SelectTexture( XASH_TEXTURE0 );
+#endif
+}
+
+
 /*
 ================
 GL_ApplyBloom
@@ -2372,6 +2668,7 @@ Original source header: Copyright (C) 1996-1997 Id Software, Inc.; GNU GPL
 version 2, or (at your option) any later version. See the bloom port note.
 ================
 */
+
 void GL_ApplyBloom( void )
 {
 	const gl_rendertarget_t *screen = &tr.targets.screen;

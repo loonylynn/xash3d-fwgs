@@ -64,6 +64,11 @@ CVAR_DEFINE_AUTO( r_bloom_threshold, "0.80", FCVAR_GLCONFIG, "minimum scene brig
 CVAR_DEFINE_AUTO( r_bloom_intensity, "1", FCVAR_GLCONFIG, "additive bloom intensity (0 to 1)" );
 CVAR_DEFINE_AUTO( r_bloom_resolution, "320", FCVAR_GLCONFIG, "bloom target height control; lower values are faster" );
 CVAR_DEFINE_AUTO( r_bloom_radius, "1.5", FCVAR_GLCONFIG, "bloom blur radius in reduced-resolution pixels" );
+CVAR_DEFINE_AUTO( r_sunshafts, "0", FCVAR_GLCONFIG, "enable screen-space sun shafts (godrays)" );
+CVAR_DEFINE_AUTO( r_sunshafts_intensity, "0.35", FCVAR_GLCONFIG, "sun shafts additive intensity (0 to 1)" );
+CVAR_DEFINE_AUTO( r_sunshafts_threshold, "0.68", FCVAR_GLCONFIG, "minimum scene brightness contributing to sun shafts (0 to 1)" );
+CVAR_DEFINE_AUTO( r_sunshafts_depth, "0.985", FCVAR_GLCONFIG, "minimum depth-buffer value contributing to sun shafts (0 to 1)" );
+CVAR_DEFINE_AUTO( r_sunshafts_resolution, "192", FCVAR_GLCONFIG, "sun shafts target height; lower values are faster" );
 
 
 gl_globals_t	tr;
@@ -1323,6 +1328,11 @@ static void GL_InitCommands( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_bloom_intensity );
 	gEngfuncs.Cvar_RegisterVariable( &r_bloom_resolution );
 	gEngfuncs.Cvar_RegisterVariable( &r_bloom_radius );
+	gEngfuncs.Cvar_RegisterVariable( &r_sunshafts );
+	gEngfuncs.Cvar_RegisterVariable( &r_sunshafts_intensity );
+	gEngfuncs.Cvar_RegisterVariable( &r_sunshafts_threshold );
+	gEngfuncs.Cvar_RegisterVariable( &r_sunshafts_depth );
+	gEngfuncs.Cvar_RegisterVariable( &r_sunshafts_resolution );
 
 	gEngfuncs.Cvar_RegisterVariable( &gl_extensions );
 	gEngfuncs.Cvar_RegisterVariable( &gl_3point );

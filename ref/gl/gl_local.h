@@ -207,6 +207,14 @@ typedef struct
 	gl_rendertarget_t scene;  // 3D passes, sized by r_scene_scale
 	gl_rendertarget_t screen; // 2D pass, sized like the window
 	gl_rendertarget_t bloom[2]; // reduced-resolution bright-pass / blur ping-pong
+	gl_rendertarget_t sunshafts[2]; // depth mask and radial-scattering ping-pong
+	GLuint sunshafts_depth_fbo;
+	GLuint sunshafts_depth_texture;
+	int sunshafts_depth_width;
+	int sunshafts_depth_height;
+	int sunshafts_width;
+	int sunshafts_height;
+	qboolean sunshafts_failed;
 	int bloom_width;
 	int bloom_height;
 	qboolean bloom_failed;
@@ -387,6 +395,7 @@ void GL_BindScreenTarget( void );
 qboolean GL_CaptureTemporalDepth( void );
 void GL_ApplyTemporalFeedback( void );
 void GL_ApplyClassicDOF( void );
+void GL_ApplySunShafts( void );
 void GL_ApplyFilmGrain( void );
 void GL_ApplyBloom( void );
 qboolean GL_BeginTemporalViewModelMask( void );
@@ -406,6 +415,7 @@ static inline void GL_BindScreenTarget( void ) { }
 static inline qboolean GL_CaptureTemporalDepth( void ) { return false; }
 static inline void GL_ApplyTemporalFeedback( void ) { }
 static inline void GL_ApplyClassicDOF( void ) { }
+static inline void GL_ApplySunShafts( void ) { }
 static inline void GL_ApplyFilmGrain( void ) { }
 static inline void GL_ApplyBloom( void ) { }
 static inline qboolean GL_BeginTemporalViewModelMask( void ) { return false; }
@@ -925,6 +935,11 @@ extern convar_t r_bloom_threshold;
 extern convar_t r_bloom_intensity;
 extern convar_t r_bloom_resolution;
 extern convar_t r_bloom_radius;
+extern convar_t r_sunshafts;
+extern convar_t r_sunshafts_intensity;
+extern convar_t r_sunshafts_threshold;
+extern convar_t r_sunshafts_depth;
+extern convar_t r_sunshafts_resolution;
 
 //
 // engine shared convars

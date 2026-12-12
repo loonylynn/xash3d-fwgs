@@ -59,6 +59,7 @@ enum gl2wrap_flag_e
 	GL2_FLAG_FILM_GRAIN,                // 128
 	GL2_FLAG_BLOOM,                     // 256
 	GL2_FLAG_SHADOW_MAP,			// 512
+	GL2_FLAG_SUN_SHAFTS,			// 1024
 	GL2_FLAG_MAX
 };
 
@@ -79,6 +80,11 @@ typedef struct
 	GLint uBloomThreshold;
 	GLint uBloomExtract;
 	GLint uBloomOffset;
+	GLint uSunDepth;
+	GLint uSunPosition;
+	GLint uSunThreshold;
+	GLint uSunDepthThreshold;
+	GLint uSunStage;
 	GLint uShadowMap;
 	GLint uShadowMatrix;
 	GLint uShadowMatrixFar;
@@ -126,6 +132,11 @@ static struct
 	GLfloat film_grain_softness;
 	GLfloat film_grain_frame;
 	qboolean bloom;
+	qboolean sunshafts;
+	GLfloat sunshafts_position[2];
+	GLfloat sunshafts_threshold;
+	GLfloat sunshafts_depth_threshold;
+	GLfloat sunshafts_stage;
 	GLfloat bloom_threshold;
 	GLfloat bloom_extract;
 	GLfloat bloom_offset[2];
@@ -204,6 +215,7 @@ static const char *gl2wrap_flag_name[GL2_FLAG_MAX] =
 	"FEAT_FILM_GRAIN",
 	"FEAT_BLOOM",
 	"FEAT_SHADOW_MAP",
+	"FEAT_SUN_SHAFTS",
 };
 
 static const char *gl2wrap_attr_name[GL2_ATTR_MAX] =
@@ -423,6 +435,11 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	prog->uBloomThreshold = pglGetUniformLocationARB( glprog, "uBloomThreshold" );
 	prog->uBloomExtract = pglGetUniformLocationARB( glprog, "uBloomExtract" );
 	prog->uBloomOffset = pglGetUniformLocationARB( glprog, "uBloomOffset" );
+	prog->uSunDepth = pglGetUniformLocationARB( glprog, "uSunDepth" );
+	prog->uSunPosition = pglGetUniformLocationARB( glprog, "uSunPosition" );
+	prog->uSunThreshold = pglGetUniformLocationARB( glprog, "uSunThreshold" );
+	prog->uSunDepthThreshold = pglGetUniformLocationARB( glprog, "uSunDepthThreshold" );
+	prog->uSunStage = pglGetUniformLocationARB( glprog, "uSunStage" );
 	prog->uShadowMap = pglGetUniformLocationARB( glprog, "uShadowMap" );
 	prog->uShadowMatrix = pglGetUniformLocationARB( glprog, "uShadowMatrix" );
 	prog->uShadowMatrixFar = pglGetUniformLocationARB( glprog, "uShadowMatrixFar" );
@@ -468,6 +485,8 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 		pglUniform1iARB( prog->utex0, 0 );
 	if( FBitSet( prog->flags, BIT( GL2_ATTR_TEXCOORD1 )) && prog->utex1 >= 0 )
 		pglUniform1iARB( prog->utex1, 1 );
+	if( FBitSet( prog->flags, BIT( GL2_FLAG_SUN_SHAFTS )) && prog->uSunDepth >= 0 )
+		pglUniform1iARB( prog->uSunDepth, 1 );
 	if( FBitSet( prog->flags, BIT( GL2_FLAG_SHADOW_MAP )) && prog->uShadowMap >= 0 )
 		pglUniform1iARB( prog->uShadowMap, 2 );
 	if( gl2wrap.cur_prog )
@@ -537,6 +556,17 @@ static gl2wrap_prog_t *GL2_SetProg( const GLuint flags )
 				pglUniform1fARB( prog->uBloomExtract, gl2wrap.bloom_extract );
 			if( prog->uBloomOffset >= 0 )
 				pglUniform2fARB( prog->uBloomOffset, gl2wrap.bloom_offset[0], gl2wrap.bloom_offset[1] );
+		}
+		if( FBitSet( prog->flags, BIT( GL2_FLAG_SUN_SHAFTS )))
+		{
+			if( prog->uSunPosition >= 0 )
+				pglUniform2fARB( prog->uSunPosition, gl2wrap.sunshafts_position[0], gl2wrap.sunshafts_position[1] );
+			if( prog->uSunThreshold >= 0 )
+				pglUniform1fARB( prog->uSunThreshold, gl2wrap.sunshafts_threshold );
+			if( prog->uSunDepthThreshold >= 0 )
+				pglUniform1fARB( prog->uSunDepthThreshold, gl2wrap.sunshafts_depth_threshold );
+			if( prog->uSunStage >= 0 )
+				pglUniform1fARB( prog->uSunStage, gl2wrap.sunshafts_stage );
 		}
 		if( FBitSet( prog->flags, BIT( GL2_FLAG_SHADOW_MAP )))
 		{
@@ -969,6 +999,8 @@ static void APIENTRY GL2_Begin( GLenum prim )
 		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_FILM_GRAIN ));
 	if( gl2wrap.bloom )
 		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_BLOOM ));
+	if( gl2wrap.sunshafts )
+		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_SUN_SHAFTS ));
 	if( gl2wrap.shadow_map )
 		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_SHADOW_MAP ));
 }
@@ -1198,6 +1230,26 @@ qboolean GL2_SetBloomEffect( qboolean enabled, float threshold, float extract, f
 	gl2wrap.bloom_extract = bound( 0.0f, extract, 1.0f );
 	gl2wrap.bloom_offset[0] = offsetX;
 	gl2wrap.bloom_offset[1] = offsetY;
+	return true;
+}
+
+
+qboolean GL2_SetSunShaftsEffect( qboolean enabled, int stage, float sunX, float sunY, float threshold, float depthThreshold )
+{
+	if( !gl2wrap_init )
+		return false;
+
+	GL2_FlushPrims();
+
+	if( enabled && !GL2_GetProg( BIT( GL2_ATTR_POS ) | BIT( GL2_ATTR_TEXCOORD0 ) | BIT( GL2_FLAG_SUN_SHAFTS )))
+		return false;
+
+	gl2wrap.sunshafts = enabled;
+	gl2wrap.sunshafts_stage = stage ? 1.0f : 0.0f;
+	gl2wrap.sunshafts_position[0] = sunX;
+	gl2wrap.sunshafts_position[1] = sunY;
+	gl2wrap.sunshafts_threshold = bound( 0.0f, threshold, 1.0f );
+	gl2wrap.sunshafts_depth_threshold = bound( 0.0f, depthThreshold, 0.999f );
 	return true;
 }
 
