@@ -91,12 +91,13 @@ typedef struct
 	GLint uShadowBias;
 	GLint uShadowTexelSize;
 	GLint uShadowFilterRadius;
-	GLint uSunDepth;
-	GLint uSunPosition;
-	GLint uSunColor;
+	GLint uSunAux;
+	GLint uSunStage;
+	GLint uSunOrigin;
+	GLint uSunDiffuse;
 	GLint uSunStrength;
-	GLint uSunDensity;
-	GLint uSunThreshold;
+	GLint uSunFarClip;
+	GLint uSunBlurOffset;
 	GLint ufog;
 	GLint ufogparams;
 	GLint uMVP;
@@ -149,11 +150,12 @@ static struct
 	GLfloat shadow_map_filter_radius;
 	GLfloat shadow_map_texel_size[2];
 	qboolean sun_shafts;
-	GLfloat sun_position[2];
-	GLfloat sun_color[3];
+	GLfloat sun_stage;
+	GLfloat sun_origin[3];
+	GLfloat sun_diffuse[3];
 	GLfloat sun_strength;
-	GLfloat sun_density;
-	GLfloat sun_threshold;
+	GLfloat sun_far_clip;
+	GLfloat sun_blur_offset[2];
 	GLuint sun_previous_binding_2d;
 	GLint sun_previous_texture;
 	GLint sun_previous_texture_index;
@@ -455,12 +457,13 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	prog->uShadowBias = pglGetUniformLocationARB( glprog, "uShadowBias" );
 	prog->uShadowTexelSize = pglGetUniformLocationARB( glprog, "uShadowTexelSize" );
 	prog->uShadowFilterRadius = pglGetUniformLocationARB( glprog, "uShadowFilterRadius" );
-	prog->uSunDepth = pglGetUniformLocationARB( glprog, "uSunDepth" );
-	prog->uSunPosition = pglGetUniformLocationARB( glprog, "uSunPosition" );
-	prog->uSunColor = pglGetUniformLocationARB( glprog, "uSunColor" );
+	prog->uSunAux = pglGetUniformLocationARB( glprog, "uSunAux" );
+	prog->uSunStage = pglGetUniformLocationARB( glprog, "uSunStage" );
+	prog->uSunOrigin = pglGetUniformLocationARB( glprog, "uSunOrigin" );
+	prog->uSunDiffuse = pglGetUniformLocationARB( glprog, "uSunDiffuse" );
 	prog->uSunStrength = pglGetUniformLocationARB( glprog, "uSunStrength" );
-	prog->uSunDensity = pglGetUniformLocationARB( glprog, "uSunDensity" );
-	prog->uSunThreshold = pglGetUniformLocationARB( glprog, "uSunThreshold" );
+	prog->uSunFarClip = pglGetUniformLocationARB( glprog, "uSunFarClip" );
+	prog->uSunBlurOffset = pglGetUniformLocationARB( glprog, "uSunBlurOffset" );
 	prog->ufog   = pglGetUniformLocationARB( glprog, "uFog" );
 	prog->ufogparams = pglGetUniformLocationARB( glprog, "uFogParams" );
 	prog->uMVP   = pglGetUniformLocationARB( glprog, "uMVP" );
@@ -498,8 +501,8 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 		pglUniform1iARB( prog->utex1, 1 );
 	if( FBitSet( prog->flags, BIT( GL2_FLAG_SHADOW_MAP )) && prog->uShadowMap >= 0 )
 		pglUniform1iARB( prog->uShadowMap, 2 );
-	if( FBitSet( prog->flags, BIT( GL2_FLAG_SUN_SHAFTS )) && prog->uSunDepth >= 0 )
-		pglUniform1iARB( prog->uSunDepth, 1 );
+	if( FBitSet( prog->flags, BIT( GL2_FLAG_SUN_SHAFTS )) && prog->uSunAux >= 0 )
+		pglUniform1iARB( prog->uSunAux, 1 );
 	if( gl2wrap.cur_prog )
 		pglUseProgramObjectARB( gl2wrap.cur_prog->glprog );
 	prog->glprog = glprog;
@@ -570,16 +573,18 @@ static gl2wrap_prog_t *GL2_SetProg( const GLuint flags )
 		}
 		if( FBitSet( prog->flags, BIT( GL2_FLAG_SUN_SHAFTS )))
 		{
-			if( prog->uSunPosition >= 0 )
-				pglUniform2fvARB( prog->uSunPosition, 1, gl2wrap.sun_position );
-			if( prog->uSunColor >= 0 )
-				pglUniform3fvARB( prog->uSunColor, 1, gl2wrap.sun_color );
+			if( prog->uSunStage >= 0 )
+				pglUniform1fARB( prog->uSunStage, gl2wrap.sun_stage );
+			if( prog->uSunOrigin >= 0 )
+				pglUniform3fvARB( prog->uSunOrigin, 1, gl2wrap.sun_origin );
+			if( prog->uSunDiffuse >= 0 )
+				pglUniform3fvARB( prog->uSunDiffuse, 1, gl2wrap.sun_diffuse );
 			if( prog->uSunStrength >= 0 )
 				pglUniform1fARB( prog->uSunStrength, gl2wrap.sun_strength );
-			if( prog->uSunDensity >= 0 )
-				pglUniform1fARB( prog->uSunDensity, gl2wrap.sun_density );
-			if( prog->uSunThreshold >= 0 )
-				pglUniform1fARB( prog->uSunThreshold, gl2wrap.sun_threshold );
+			if( prog->uSunFarClip >= 0 )
+				pglUniform1fARB( prog->uSunFarClip, gl2wrap.sun_far_clip );
+			if( prog->uSunBlurOffset >= 0 )
+				pglUniform2fvARB( prog->uSunBlurOffset, 1, gl2wrap.sun_blur_offset );
 		}
 		if( FBitSet( prog->flags, BIT( GL2_FLAG_SHADOW_MAP )))
 		{
@@ -1257,7 +1262,19 @@ Temporarily bind the scene depth texture on unit 1 and select the radial
 sunshaft shader for the next fullscreen quad.
 ================
 */
-qboolean GL2_SetSunShaftEffect( qboolean enabled, GLuint depthTexture, float sunX, float sunY, const float sunColor[3], float strength, float density, float threshold )
+/*
+================
+GL2_SetSunShaftEffect
+
+Select one of PrimeXT's mask, separable-blur or radial-draw stages. The
+auxiliary texture is bound on unit 1; unit 0 remains the GL2 shim's source
+texture. The previous unit-1 binding and renderer cache are restored when
+the final stage is disabled.
+================
+*/
+qboolean GL2_SetSunShaftEffect( qboolean enabled, GLuint auxiliaryTexture, int stage,
+	const float sunOrigin[3], const float sunColor[3], float strength, float farClip,
+	float blurOffsetX, float blurOffsetY )
 {
 	if( !gl2wrap_init )
 		return false;
@@ -1266,17 +1283,20 @@ qboolean GL2_SetSunShaftEffect( qboolean enabled, GLuint depthTexture, float sun
 
 	if( enabled )
 	{
-		if( !depthTexture || !sunColor || glConfig.max_teximage_units < 2 ||
+		if( stage < 0 || stage > 3 || !sunOrigin || !sunColor ||
+			(( stage == 0 || stage == 3 ) && !auxiliaryTexture) ||
+			glConfig.max_teximage_units < 2 ||
 			!GL2_GetProg( BIT( GL2_ATTR_POS ) | BIT( GL2_ATTR_TEXCOORD0 ) | BIT( GL2_FLAG_SUN_SHAFTS )))
 			return false;
 
 		gl2wrap.sun_shafts = true;
-		gl2wrap.sun_position[0] = sunX;
-		gl2wrap.sun_position[1] = sunY;
-		memcpy( gl2wrap.sun_color, sunColor, sizeof( gl2wrap.sun_color ));
+		gl2wrap.sun_stage = (GLfloat)stage;
+		memcpy( gl2wrap.sun_origin, sunOrigin, sizeof( gl2wrap.sun_origin ));
+		memcpy( gl2wrap.sun_diffuse, sunColor, sizeof( gl2wrap.sun_diffuse ));
 		gl2wrap.sun_strength = bound( 0.0f, strength, 1.0f );
-		gl2wrap.sun_density = bound( 0.1f, density, 1.5f );
-		gl2wrap.sun_threshold = bound( 0.0f, threshold, 1.0f );
+		gl2wrap.sun_far_clip = Q_max( 256.0f, farClip );
+		gl2wrap.sun_blur_offset[0] = blurOffsetX;
+		gl2wrap.sun_blur_offset[1] = blurOffsetY;
 
 		const int previousTMU = glState.activeTMU;
 		GL_SelectTexture( XASH_TEXTURE0 + 1 );
@@ -1290,7 +1310,7 @@ qboolean GL2_SetSunShaftEffect( qboolean enabled, GLuint depthTexture, float sun
 			gl2wrap.sun_previous_target = glState.currentTextureTargets[1];
 			gl2wrap.sun_binding_saved = true;
 		}
-		pglBindTexture( GL_TEXTURE_2D, depthTexture );
+		pglBindTexture( GL_TEXTURE_2D, auxiliaryTexture );
 		glState.currentTextures[1] = 0;
 		glState.currentTexturesIndex[1] = 0;
 		glState.currentTextureTargets[1] = GL_TEXTURE_2D;
