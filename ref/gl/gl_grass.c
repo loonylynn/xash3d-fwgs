@@ -55,6 +55,7 @@ static grass_instance_t *grass_instances;
 static int grass_instance_count;
 static int grass_instance_capacity;
 static model_t *grass_world;
+static char grass_world_name[64];
 static float grass_built_density = -1.0f;
 static qboolean grass_built;
 static int grass_builtin_texture;
@@ -302,9 +303,12 @@ static void Grass_BuildWorld( void )
 
 	Grass_ReleaseMapData();
 	grass_world = world;
+	grass_world_name[0] = '\0';
+	if( world )
+		Q_strncpy( grass_world_name, world->name, sizeof( grass_world_name ));
 	Grass_LoadTypes();
 
-	if( !world || !world->surfaces || grass_type_count <= 0 )
+	if( !world || !world->surfaces )
 	{
 		grass_built = true;
 		grass_built_density = r_grass_density.value;
@@ -404,6 +408,7 @@ void R_GrassDraw( void )
 		return;
 
 	if( !grass_built || grass_world != tr.worldmodel ||
+		Q_strcmp( grass_world_name, tr.worldmodel->name ) ||
 		fabsf( grass_built_density - r_grass_density.value ) > 0.001f )
 		Grass_BuildWorld();
 
