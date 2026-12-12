@@ -283,7 +283,7 @@ static void R_DrawOneEntityShadowReceiver( cl_entity_t *ent, byte *visited, cons
 
 	if( ent == viewEnt && !ENGINE_GET_PARM( PARM_THIRDPERSON ))
 		return;
-	if( FBitSet( ent->curstate.effects, EF_NODRAW | EF_NOSHADOW ) ||
+	if( FBitSet( ent->curstate.effects, EF_NODRAW ) ||
 		ent->curstate.movetype == MOVETYPE_FOLLOW || !R_OpaqueEntity( ent ))
 		return;
 
