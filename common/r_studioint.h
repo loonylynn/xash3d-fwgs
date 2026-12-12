@@ -118,6 +118,9 @@ typedef struct engine_studio_api_s
 					float radius, int bloodColor );
 	// Drop renderer-owned studio decals when the client clears ragdoll state.
 	void		( *StudioClearDecals )( int entityIndex );
+	// Queue a textured decal on an animated studio model. The renderer owns projection and lifetime.
+	int		( *StudioDecalProject )( int entityIndex, const float *rayStart,
+					const float *impactPosition, int textureIndex, int flags, float scale );
 } engine_studio_api_t;
 
 typedef struct server_studio_api_s

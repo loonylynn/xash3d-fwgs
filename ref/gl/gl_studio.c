@@ -149,6 +149,9 @@ CVAR_DEFINE_AUTO( r_viewmodel_heat_range, "0.82", FCVAR_GLCONFIG, "maximum fract
 CVAR_DEFINE_AUTO( r_viewmodel_heat_radius, "1.35", FCVAR_GLCONFIG, "weapon heat field radial radius multiplier" );
 CVAR_DEFINE_AUTO( r_viewmodel_heat_softness, "0.12", FCVAR_GLCONFIG, "weapon heat field end-fade width as a fraction of viewmodel depth" );
 CVAR_DEFINE_AUTO( r_viewmodel_heat_debug, "0", 0, "1=solid CPU diagnostic; 2=real heat field CPU diagnostic" );
+CVAR_DEFINE_AUTO( r_studio_decals, "1", FCVAR_GLCONFIG, "enable persistent decals on animated studio models" );
+CVAR_DEFINE_AUTO( r_studio_decals_limit, "96", FCVAR_GLCONFIG, "maximum renderer-owned studio decals" );
+CVAR_DEFINE_AUTO( r_studio_decals_per_entity, "24", FCVAR_GLCONFIG, "maximum studio decals retained per entity" );
 static cvar_t			*cl_righthand = NULL;
 
 static r_studio_interface_t	*pStudioDraw;
@@ -347,39 +350,47 @@ static double g_studioLightingLastDrawDumpTime[STUDIO_AMBIENT_CACHE_COUNT];
 static double g_studioLightingLastSetupDumpTime[STUDIO_AMBIENT_CACHE_COUNT];
 
 /*
- * Renderer-owned studio decals. The client submits only the original shot
- * ray and the Jolt contact. Projection is performed against g_studio.verts,
- * the exact skinned vertices used by this renderer, and the clipped polygons
- * are stored in barycentric form so they follow every subsequent pose.
+ * Renderer-owned studio decals. Both ordinary textured impacts and Jolt ragdoll
+ * impacts are projected against g_studio.verts, the exact skinned vertices used
+ * by this renderer. Clipped polygons are stored in barycentric form so they
+ * follow every subsequent pose, including multi-bone deformation.
+ *
+ * Design reference: XashXT's client/render/r_studiodecal.cpp (Uncle Mike, 2018,
+ * GPL-3.0) informed the per-model decal lifecycle, material-aware drawing and
+ * bounded retirement. This implementation keeps its own barycentric fragment
+ * representation rather than importing XashXT's pose-space clipped-vertex path.
  */
-#define MAX_RAGDOLL_STUDIO_DECALS       96
-#define MAX_RAGDOLL_STUDIO_FRAGMENTS    64
-#define MAX_RAGDOLL_STUDIO_POLY_VERTS   12
+#define MAX_STUDIO_DECAL_RECORDS       96
+#define MAX_STUDIO_DECAL_FRAGMENTS    64
+#define MAX_STUDIO_DECAL_POLY_VERTS   12
 
-typedef struct ragdoll_studio_decal_vertex_s
+typedef struct studio_decal_vertex_s
 {
 	float barycentric[3];
 	float texcoord[2];
-} ragdoll_studio_decal_vertex_t;
+} studio_decal_vertex_t;
 
-typedef struct ragdoll_studio_decal_fragment_s
+typedef struct studio_decal_fragment_s
 {
 	int bodypartIndex;
 	int submodelIndex;
 	int meshIndex;
 	int vertexIndex[3];
+	int normalIndex[3];
 	int numVerts;
-	ragdoll_studio_decal_vertex_t verts[MAX_RAGDOLL_STUDIO_POLY_VERTS];
-} ragdoll_studio_decal_fragment_t;
+	studio_decal_vertex_t verts[MAX_STUDIO_DECAL_POLY_VERTS];
+} studio_decal_fragment_t;
 
-typedef struct ragdoll_studio_decal_s
+typedef struct studio_decal_s
 {
 	qboolean used;
 	qboolean projected;
 	int entityIndex;
 	int ragdollID;
 	int boneIndex;
-	int bloodColor;
+	int bloodColor;          // legacy ragdoll blood palette; -1 for textured decals
+	int textureIndex;        // 0 selects the generated legacy blood texture
+	int flags;               // retained for decal behavior/compatibility
 	uint age;
 	model_t *model;
 	float rayStart[3];
@@ -390,14 +401,14 @@ typedef struct ragdoll_studio_decal_s
 	int fragmentCount;
 	int debugAttempts;
 	qboolean debugDrawReported;
-	ragdoll_studio_decal_fragment_t fragments[MAX_RAGDOLL_STUDIO_FRAGMENTS];
-} ragdoll_studio_decal_t;
+	studio_decal_fragment_t fragments[MAX_STUDIO_DECAL_FRAGMENTS];
+} studio_decal_t;
 
-static ragdoll_studio_decal_t g_RagdollStudioDecals[MAX_RAGDOLL_STUDIO_DECALS];
-static uint g_RagdollStudioDecalClock;
+static studio_decal_t g_StudioDecals[MAX_STUDIO_DECAL_RECORDS];
+static uint g_StudioDecalClock;
 static int m_nCurrentBodyPartIndex = -1;
 static int m_nCurrentSubModelIndex = -1;
-static int g_RagdollStudioDecalTexture;
+static int g_StudioBloodDecalTexture;
 
 
 /*
@@ -411,12 +422,12 @@ void R_StudioInit( void )
 	// Register the engine-side decal diagnostics cvar during renderer initialization.
 	r_ragdoll_studio_decals_debug = gEngfuncs.Cvar_Get(
 		"r_ragdoll_studio_decals_debug", "0", FCVAR_REFDLL,
-		"debug engine-side ragdoll studio decal projection and drawing"
+		"debug engine-side studio decal projection and drawing"
 	);
 	R_StudioAmbientReset();
-	memset( g_RagdollStudioDecals, 0, sizeof( g_RagdollStudioDecals ));
-	g_RagdollStudioDecalClock = 0;
-	g_RagdollStudioDecalTexture = 0;
+	memset( g_StudioDecals, 0, sizeof( g_StudioDecals ));
+	g_StudioDecalClock = 0;
+	g_StudioBloodDecalTexture = 0;
 
 #if XASH_PSVITA
 	// don't do the same array-building work twice since that's what our FFP shim does anyway
@@ -3195,14 +3206,14 @@ static void R_StudioSetupModel( int bodypart, void **ppbodypart, void **ppsubmod
 	if( ppsubmodel ) *ppsubmodel = m_pSubModel;
 }
 
-typedef void (*ragdoll_studio_triangle_callback_t)(
-	int meshIndex, int i0, int i1, int i2, void *context );
+typedef void (*studio_decal_triangle_callback_t)(
+	int meshIndex, int i0, int i1, int i2, int n0, int n1, int n2, void *context );
 
-typedef struct ragdoll_studio_clip_vertex_s
+typedef struct studio_decal_clip_vertex_s
 {
 	float barycentric[3];
 	float u, v, depth;
-} ragdoll_studio_clip_vertex_t;
+} studio_decal_clip_vertex_t;
 
 static float R_StudioDecalDot3( const float *a, const float *b )
 {
@@ -3241,7 +3252,7 @@ static float R_StudioDecalNormalize3( float *v )
  * The vertex indices are therefore the ones used by R_StudioSubmitMesh.
  */
 static void R_StudioForEachSubModelTriangle(
-	ragdoll_studio_triangle_callback_t callback, void *context )
+	studio_decal_triangle_callback_t callback, void *context )
 {
 	if( !callback || !m_pStudioHeader || !m_pSubModel )
 		return;
@@ -3314,10 +3325,16 @@ static void R_StudioForEachSubModelTriangle(
 				int i0 = command[a * 4];
 				int i1 = command[b * 4];
 				int i2 = command[c * 4];
+				int n0 = command[a * 4 + 1];
+				int n1 = command[b * 4 + 1];
+				int n2 = command[c * 4 + 1];
 				if( i0 >= 0 && i0 < m_pSubModel->numverts &&
 					i1 >= 0 && i1 < m_pSubModel->numverts &&
-					i2 >= 0 && i2 < m_pSubModel->numverts )
-					callback( meshIndex, i0, i1, i2, context );
+					i2 >= 0 && i2 < m_pSubModel->numverts &&
+					n0 >= 0 && n0 < m_pSubModel->numnorms &&
+					n1 >= 0 && n1 < m_pSubModel->numnorms &&
+					n2 >= 0 && n2 < m_pSubModel->numnorms )
+					callback( meshIndex, i0, i1, i2, n0, n1, n2, context );
 
 				++trianglesVisited;
 			}
@@ -3508,9 +3525,9 @@ finish:
 		closest[i] = bary[0] * a[i] + bary[1] * b[i] + bary[2] * c[i];
 }
 
-typedef struct ragdoll_studio_anchor_context_s
+typedef struct studio_decal_anchor_context_s
 {
-	ragdoll_studio_decal_t *decal;
+	studio_decal_t *decal;
 	float direction[3];
 	float rayLength;
 	float bestRayDistance;
@@ -3519,12 +3536,16 @@ typedef struct ragdoll_studio_anchor_context_s
 	float closestPoint[3];
 	float closestNormal[3];
 	int hitBoneIndex;
-} ragdoll_studio_anchor_context_t;
+} studio_decal_anchor_context_t;
 
 static qboolean R_StudioDecalTriangleTouchesBone(
 	int hitBoneIndex, int i0, int i1, int i2 )
 {
-	if( hitBoneIndex < 0 || hitBoneIndex >= m_pStudioHeader->numbones ||
+	// A negative bone index denotes a normal animated studio-model impact,
+	// for which any triangle in the target model is eligible.
+	if( hitBoneIndex < 0 )
+		return true;
+	if( hitBoneIndex >= m_pStudioHeader->numbones ||
 		m_pStudioHeader->numbones <= 0 ||
 		m_pStudioHeader->numbones > MAXSTUDIOBONES )
 		return false;
@@ -3560,10 +3581,11 @@ static qboolean R_StudioDecalTriangleTouchesBone(
 }
 
 static void R_StudioFindDecalAnchorTriangle(
-	int meshIndex, int i0, int i1, int i2, void *opaque )
+	int meshIndex, int i0, int i1, int i2, int n0, int n1, int n2, void *opaque )
 {
-	ragdoll_studio_anchor_context_t *context =
-		(ragdoll_studio_anchor_context_t *)opaque;
+	(void)meshIndex; (void)n0; (void)n1; (void)n2;
+	studio_decal_anchor_context_t *context =
+		(studio_decal_anchor_context_t *)opaque;
 	const float *a = g_studio.verts[i0];
 	const float *b = g_studio.verts[i1];
 	const float *c = g_studio.verts[i2];
@@ -3616,7 +3638,7 @@ static void R_StudioFindDecalAnchorTriangle(
 
 
 static float R_StudioDecalClipDistance(
-	const ragdoll_studio_clip_vertex_t *vertex,
+	const studio_decal_clip_vertex_t *vertex,
 	int plane, float radius, float depthTolerance )
 {
 	switch( plane )
@@ -3630,11 +3652,11 @@ static float R_StudioDecalClipDistance(
 	}
 }
 
-static ragdoll_studio_clip_vertex_t R_StudioDecalInterpolateClipVertex(
-	const ragdoll_studio_clip_vertex_t *a,
-	const ragdoll_studio_clip_vertex_t *b, float fraction )
+static studio_decal_clip_vertex_t R_StudioDecalInterpolateClipVertex(
+	const studio_decal_clip_vertex_t *a,
+	const studio_decal_clip_vertex_t *b, float fraction )
 {
-	ragdoll_studio_clip_vertex_t result;
+	studio_decal_clip_vertex_t result;
 	for( int i = 0; i < 3; ++i )
 		result.barycentric[i] =
 			a->barycentric[i] + ( b->barycentric[i] - a->barycentric[i] ) * fraction;
@@ -3644,28 +3666,28 @@ static ragdoll_studio_clip_vertex_t R_StudioDecalInterpolateClipVertex(
 	return result;
 }
 
-typedef struct ragdoll_studio_project_context_s
+typedef struct studio_decal_project_context_s
 {
-	ragdoll_studio_decal_t *decal;
+	studio_decal_t *decal;
 	float tangent[3];
 	float bitangent[3];
 	float depthTolerance;
 	int bodypartIndex;
 	int submodelIndex;
-} ragdoll_studio_project_context_t;
+} studio_decal_project_context_t;
 
 static void R_StudioProjectDecalTriangle(
-	int meshIndex, int i0, int i1, int i2, void *opaque )
+	int meshIndex, int i0, int i1, int i2, int n0, int n1, int n2, void *opaque )
 {
-	ragdoll_studio_project_context_t *context =
-		(ragdoll_studio_project_context_t *)opaque;
-	ragdoll_studio_decal_t *decal = context->decal;
-	if( decal->fragmentCount >= MAX_RAGDOLL_STUDIO_FRAGMENTS )
+	studio_decal_project_context_t *context =
+		(studio_decal_project_context_t *)opaque;
+	studio_decal_t *decal = context->decal;
+	if( decal->fragmentCount >= MAX_STUDIO_DECAL_FRAGMENTS )
 		return;
 
 	const int indices[3] = { i0, i1, i2 };
-	ragdoll_studio_clip_vertex_t polygon[MAX_RAGDOLL_STUDIO_POLY_VERTS];
-	ragdoll_studio_clip_vertex_t clipped[MAX_RAGDOLL_STUDIO_POLY_VERTS];
+	studio_decal_clip_vertex_t polygon[MAX_STUDIO_DECAL_POLY_VERTS];
+	studio_decal_clip_vertex_t clipped[MAX_STUDIO_DECAL_POLY_VERTS];
 	for( int corner = 0; corner < 3; ++corner )
 	{
 		const float *position = g_studio.verts[indices[corner]];
@@ -3687,20 +3709,20 @@ static void R_StudioProjectDecalTriangle(
 	for( int plane = 0; plane < 6 && polygonCount >= 3; ++plane )
 	{
 		int clippedCount = 0;
-		const ragdoll_studio_clip_vertex_t *previous = &polygon[polygonCount - 1];
+		const studio_decal_clip_vertex_t *previous = &polygon[polygonCount - 1];
 		float previousDistance = R_StudioDecalClipDistance(
 			previous, plane, decal->radius, context->depthTolerance );
 		qboolean previousInside = previousDistance >= -0.00001f;
 
 		for( int vertex = 0; vertex < polygonCount; ++vertex )
 		{
-			const ragdoll_studio_clip_vertex_t *current = &polygon[vertex];
+			const studio_decal_clip_vertex_t *current = &polygon[vertex];
 			float currentDistance = R_StudioDecalClipDistance(
 				current, plane, decal->radius, context->depthTolerance );
 			qboolean currentInside = currentDistance >= -0.00001f;
 
 			if( currentInside != previousInside &&
-				clippedCount < MAX_RAGDOLL_STUDIO_POLY_VERTS )
+				clippedCount < MAX_STUDIO_DECAL_POLY_VERTS )
 			{
 				float denominator = previousDistance - currentDistance;
 				if( fabsf( denominator ) > 0.000001f )
@@ -3712,7 +3734,7 @@ static void R_StudioProjectDecalTriangle(
 						R_StudioDecalInterpolateClipVertex( previous, current, fraction );
 				}
 			}
-			if( currentInside && clippedCount < MAX_RAGDOLL_STUDIO_POLY_VERTS )
+			if( currentInside && clippedCount < MAX_STUDIO_DECAL_POLY_VERTS )
 				clipped[clippedCount++] = *current;
 
 			previous = current;
@@ -3724,10 +3746,10 @@ static void R_StudioProjectDecalTriangle(
 			polygon[i] = clipped[i];
 	}
 
-	if( polygonCount < 3 || polygonCount > MAX_RAGDOLL_STUDIO_POLY_VERTS )
+	if( polygonCount < 3 || polygonCount > MAX_STUDIO_DECAL_POLY_VERTS )
 		return;
 
-	ragdoll_studio_decal_fragment_t *fragment =
+	studio_decal_fragment_t *fragment =
 		&decal->fragments[decal->fragmentCount];
 	memset( fragment, 0, sizeof( *fragment ));
 	fragment->bodypartIndex = context->bodypartIndex;
@@ -3736,6 +3758,9 @@ static void R_StudioProjectDecalTriangle(
 	fragment->vertexIndex[0] = i0;
 	fragment->vertexIndex[1] = i1;
 	fragment->vertexIndex[2] = i2;
+	fragment->normalIndex[0] = n0;
+	fragment->normalIndex[1] = n1;
+	fragment->normalIndex[2] = n2;
 	fragment->numVerts = polygonCount;
 
 	for( int vertex = 0; vertex < polygonCount; ++vertex )
@@ -3751,9 +3776,9 @@ static void R_StudioProjectDecalTriangle(
 	++decal->fragmentCount;
 }
 
-static qboolean R_StudioBuildDecalFragments( ragdoll_studio_decal_t *decal )
+static qboolean R_StudioBuildDecalFragments( studio_decal_t *decal )
 {
-	ragdoll_studio_project_context_t context;
+	studio_decal_project_context_t context;
 	memset( &context, 0, sizeof( context ));
 	context.decal = decal;
 	context.bodypartIndex = m_nCurrentBodyPartIndex;
@@ -3784,7 +3809,7 @@ static qboolean R_StudioBuildDecalFragments( ragdoll_studio_decal_t *decal )
  * This is used only by the pending-decal prepass; the normal draw path still
  * builds its own lighting and normal data as usual.
  */
-static qboolean R_StudioBuildRagdollDecalVertices( void )
+static qboolean R_StudioBuildDecalVertices( void )
 {
 	if( !m_pStudioHeader || !m_pSubModel )
 		return false;
@@ -3837,7 +3862,7 @@ static qboolean R_StudioBuildRagdollDecalVertices( void )
 	return true;
 }
 
-typedef struct ragdoll_studio_anchor_candidate_s
+typedef struct studio_decal_anchor_candidate_s
 {
 	qboolean rayFound;
 	float rayDistance;
@@ -3849,7 +3874,7 @@ typedef struct ragdoll_studio_anchor_candidate_s
 	float direction[3];
 	float closestPoint[3];
 	float closestNormal[3];
-} ragdoll_studio_anchor_candidate_t;
+} studio_decal_anchor_candidate_t;
 
 /*
  * Resolve pending impacts against every selected body-part submodel before
@@ -3857,20 +3882,19 @@ typedef struct ragdoll_studio_anchor_candidate_s
  * order and prevents an early nearby submodel from stealing a later, closer
  * triangle hit.
  */
-static void R_StudioResolvePendingRagdollDecals( void )
+static void R_StudioResolvePendingDecals( void )
 {
 	if( !RI.currententity || !m_pStudioHeader ||
-		RI.currententity->index <= 0 || !RI.currententity->model ||
-		RI.currententity->curstate.rendermode != kRenderNormal )
+		RI.currententity->index <= 0 || !RI.currententity->model )
 		return;
 
-	int pendingSlots[MAX_RAGDOLL_STUDIO_DECALS];
-	ragdoll_studio_anchor_candidate_t candidates[MAX_RAGDOLL_STUDIO_DECALS];
+	int pendingSlots[MAX_STUDIO_DECAL_RECORDS];
+	studio_decal_anchor_candidate_t candidates[MAX_STUDIO_DECAL_RECORDS];
 	int pendingCount = 0;
 
-	for( int i = 0; i < MAX_RAGDOLL_STUDIO_DECALS; ++i )
+	for( int i = 0; i < MAX_STUDIO_DECAL_RECORDS; ++i )
 	{
-		ragdoll_studio_decal_t *decal = &g_RagdollStudioDecals[i];
+		studio_decal_t *decal = &g_StudioDecals[i];
 		if( !decal->used || decal->projected ||
 			decal->entityIndex != RI.currententity->index )
 			continue;
@@ -3890,7 +3914,7 @@ static void R_StudioResolvePendingRagdollDecals( void )
 		if( rayLengthSquared < 0.0001f )
 			continue;
 
-		ragdoll_studio_anchor_candidate_t *candidate = &candidates[pendingCount];
+		studio_decal_anchor_candidate_t *candidate = &candidates[pendingCount];
 		memset( candidate, 0, sizeof( *candidate ));
 		candidate->rayDistance = 1.0e30f;
 		candidate->closestDistanceSquared = 1.0e30f;
@@ -3910,7 +3934,7 @@ static void R_StudioResolvePendingRagdollDecals( void )
 
 	if( ( r_ragdoll_studio_decals_debug && r_ragdoll_studio_decals_debug->value > 0.0f ) )
 		gEngfuncs.Con_Printf(
-			"[Ragdoll decals] Engine prepass: entity=%d pending=%d.\n",
+			"[Studio decals] Engine prepass: entity=%d pending=%d.\n",
 			RI.currententity->index, pendingCount
 		);
 
@@ -3922,16 +3946,16 @@ static void R_StudioResolvePendingRagdollDecals( void )
 	for( int bodypart = 0; bodypart < m_pStudioHeader->numbodyparts; ++bodypart )
 	{
 		R_StudioSetupModel( bodypart, NULL, NULL );
-		if( !m_pSubModel || !R_StudioBuildRagdollDecalVertices() )
+		if( !m_pSubModel || !R_StudioBuildDecalVertices() )
 			continue;
 
 		for( int pending = 0; pending < pendingCount; ++pending )
 		{
-			ragdoll_studio_decal_t *decal =
-				&g_RagdollStudioDecals[pendingSlots[pending]];
-			ragdoll_studio_anchor_candidate_t *candidate = &candidates[pending];
+			studio_decal_t *decal =
+				&g_StudioDecals[pendingSlots[pending]];
+			studio_decal_anchor_candidate_t *candidate = &candidates[pending];
 
-			ragdoll_studio_anchor_context_t context;
+			studio_decal_anchor_context_t context;
 			memset( &context, 0, sizeof( context ));
 			context.decal = decal;
 			context.hitBoneIndex = decal->boneIndex;
@@ -3957,7 +3981,9 @@ static void R_StudioResolvePendingRagdollDecals( void )
 			}
 			else if( !candidate->rayFound )
 			{
-				const float maximumDistance = Q_max( decal->radius * 2.5f, 10.0f );
+				const float maximumDistance = decal->boneIndex < 0 ?
+					Q_max( decal->radius * 0.75f, 2.0f ) :
+					Q_max( decal->radius * 2.5f, 10.0f );
 				if( context.bestClosestDistanceSquared <= maximumDistance * maximumDistance &&
 					( !candidate->closestFound ||
 					  context.bestClosestDistanceSquared < candidate->closestDistanceSquared ))
@@ -3983,15 +4009,15 @@ static void R_StudioResolvePendingRagdollDecals( void )
 	 */
 	for( int pending = 0; pending < pendingCount; ++pending )
 	{
-		ragdoll_studio_decal_t *decal =
-			&g_RagdollStudioDecals[pendingSlots[pending]];
-		ragdoll_studio_anchor_candidate_t *candidate = &candidates[pending];
+		studio_decal_t *decal =
+			&g_StudioDecals[pendingSlots[pending]];
+		studio_decal_anchor_candidate_t *candidate = &candidates[pending];
 		if( !candidate->rayFound && !candidate->closestFound )
 		{
 			if( ( r_ragdoll_studio_decals_debug && r_ragdoll_studio_decals_debug->value > 0.0f ) &&
 				decal->debugAttempts < 3 )
 				gEngfuncs.Con_Printf(
-					"[Ragdoll decals] Projection miss: entity=%d id=%d bone=%d (no mesh triangle on ray or near Jolt point).\n",
+					"[Studio decals] Projection miss: entity=%d id=%d bone=%d (no mesh triangle on ray or near impact point).\n",
 					decal->entityIndex, decal->ragdollID, decal->boneIndex
 				);
 			++decal->debugAttempts;
@@ -4000,7 +4026,7 @@ static void R_StudioResolvePendingRagdollDecals( void )
 
 		R_StudioSetupModel( candidate->bodypartIndex, NULL, NULL );
 		if( !m_pSubModel || m_nCurrentSubModelIndex != candidate->submodelIndex ||
-			!R_StudioBuildRagdollDecalVertices() )
+			!R_StudioBuildDecalVertices() )
 			continue;
 
 		if( candidate->rayFound )
@@ -4034,7 +4060,7 @@ static void R_StudioResolvePendingRagdollDecals( void )
 		if( ( r_ragdoll_studio_decals_debug && r_ragdoll_studio_decals_debug->value > 0.0f ) &&
 			decal->debugAttempts < 3 )
 			gEngfuncs.Con_Printf(
-				"[Ragdoll decals] Projection %s: entity=%d id=%d bone=%d ray=%d closest=%d bodypart=%d submodel=%d fragments=%d ray-distance=%.2f.\n",
+				"[Studio decals] Projection %s: entity=%d id=%d bone=%d ray=%d closest=%d bodypart=%d submodel=%d fragments=%d ray-distance=%.2f.\n",
 				fragmentsBuilt ? "built" : "empty",
 				decal->entityIndex, decal->ragdollID, decal->boneIndex,
 				candidate->rayFound ? 1 : 0, candidate->closestFound ? 1 : 0,
@@ -4046,12 +4072,12 @@ static void R_StudioResolvePendingRagdollDecals( void )
 		{
 			decal->model = RI.currententity->model;
 			decal->projected = true;
-			decal->age = ++g_RagdollStudioDecalClock;
+			decal->age = ++g_StudioDecalClock;
 		}
 	}
 }
 
-static int R_StudioGetRagdollDecalTexture( void )
+static int R_StudioGetGeneratedBloodDecalTexture( void )
 {
 	static const char textureName[] = "ragdoll_studio_bloodmark_v1";
 	static byte pixels[64 * 64 * 4];
@@ -4059,9 +4085,9 @@ static int R_StudioGetRagdollDecalTexture( void )
 
 	// Resolve by name every time: numeric GL texture IDs can change after
 	// a video restart or renderer resource-table rebuild.
-	g_RagdollStudioDecalTexture = GL_FindTexture( textureName );
-	if( g_RagdollStudioDecalTexture > 0 )
-		return g_RagdollStudioDecalTexture;
+	g_StudioBloodDecalTexture = GL_FindTexture( textureName );
+	if( g_StudioBloodDecalTexture > 0 )
+		return g_StudioBloodDecalTexture;
 
 	if( !pixelsBuilt )
 	{
@@ -4090,15 +4116,15 @@ static int R_StudioGetRagdollDecalTexture( void )
 		pixelsBuilt = true;
 	}
 
-	g_RagdollStudioDecalTexture = GL_CreateTexture(
+	g_StudioBloodDecalTexture = GL_CreateTexture(
 		textureName, 64, 64, pixels, TF_CLAMP | TF_NOMIPMAP | TF_HAS_ALPHA );
-	return g_RagdollStudioDecalTexture;
+	return g_StudioBloodDecalTexture;
 }
 
-static void R_StudioDrawRagdollDecalsForMesh( mstudiomesh_t *mesh )
+static void R_StudioDrawDecalsForMesh( mstudiomesh_t *mesh )
 {
 	if( !RI.currententity || !mesh || g_nForceFaceFlags != 0 ||
-		RI.currententity->curstate.rendermode != kRenderNormal )
+		RI.currententity->curstate.rendermode == kRenderTransAdd )
 		return;
 
 	mstudiomesh_t *firstMesh =
@@ -4107,140 +4133,185 @@ static void R_StudioDrawRagdollDecalsForMesh( mstudiomesh_t *mesh )
 	if( meshIndex < 0 || meshIndex >= m_pSubModel->nummesh )
 		return;
 
-	int texture = R_StudioGetRagdollDecalTexture();
-	if( texture <= 0 )
-	{
-		if( ( r_ragdoll_studio_decals_debug && r_ragdoll_studio_decals_debug->value > 0.0f ) )
-			gEngfuncs.Con_Printf( "[Ragdoll decals] Draw skipped: bloodmark texture creation failed.\n" );
+	float entityAlpha = 1.0f;
+	if( !R_ModelOpaque( RI.currententity->curstate.rendermode ))
+		entityAlpha = bound( 0.0f, RI.currententity->curstate.renderamt / 255.0f, 1.0f );
+	if( entityAlpha <= 0.0f )
 		return;
-	}
 
-	qboolean drawing = false;
-	for( int i = 0; i < MAX_RAGDOLL_STUDIO_DECALS; ++i )
+	qboolean anyDrawn = false;
+	for( int i = 0; i < MAX_STUDIO_DECAL_RECORDS; ++i )
 	{
-		ragdoll_studio_decal_t *decal = &g_RagdollStudioDecals[i];
+		studio_decal_t *decal = &g_StudioDecals[i];
 		if( !decal->used || !decal->projected ||
 			decal->entityIndex != RI.currententity->index ||
 			decal->model != RI.currententity->model ||
-			decal->fragmentCount <= 0 )
+			decal->fragmentCount <= 0 ||
+			(decal->textureIndex > 0 && !r_studio_decals.value) )
 			continue;
 
+		int texture = decal->textureIndex > 0 ?
+			decal->textureIndex : R_StudioGetGeneratedBloodDecalTexture();
+		if( texture <= 0 )
+			continue;
+
+		qboolean decalDrawing = false;
 		for( int f = 0; f < decal->fragmentCount; ++f )
 		{
-			const ragdoll_studio_decal_fragment_t *fragment = &decal->fragments[f];
+			const studio_decal_fragment_t *fragment = &decal->fragments[f];
 			if( fragment->bodypartIndex != m_nCurrentBodyPartIndex ||
 				fragment->submodelIndex != m_nCurrentSubModelIndex ||
 				fragment->meshIndex != meshIndex ||
 				fragment->numVerts < 3 ||
-				fragment->numVerts > MAX_RAGDOLL_STUDIO_POLY_VERTS )
+				fragment->numVerts > MAX_STUDIO_DECAL_POLY_VERTS )
 				continue;
 
-			if( !drawing )
+			qboolean fragmentValid = true;
+			for( int corner = 0; corner < 3; ++corner )
+			{
+				int vertexIndex = fragment->vertexIndex[corner];
+				int normalIndex = fragment->normalIndex[corner];
+				if( vertexIndex < 0 || vertexIndex >= m_pSubModel->numverts ||
+					vertexIndex >= MAXSTUDIOVERTS ||
+					normalIndex < 0 || normalIndex >= m_pSubModel->numnorms ||
+					normalIndex >= MAXSTUDIOVERTS )
+					fragmentValid = false;
+			}
+			if( !fragmentValid )
+				continue;
+
+			if( !decalDrawing )
 			{
 				GL_Bind( XASH_TEXTURE0, texture );
 				pglEnable( GL_TEXTURE_2D );
 				pglEnable( GL_BLEND );
 				pglBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
 				pglDepthMask( GL_FALSE );
-				drawing = true;
+				pglBegin( GL_TRIANGLES );
+				decalDrawing = true;
+				anyDrawn = true;
 			}
 
-			// The client protocol normalizes blood palette values to
-			// 0=red, 1=green, 2=yellow before calling StudioDecalShoot.
-			if( decal->bloodColor == 2 )
-				pglColor4f( 0.82f, 0.68f, 0.12f, 0.90f );
-			else if( decal->bloodColor == 1 )
-				pglColor4f( 0.12f, 0.42f, 0.08f, 0.90f );
-			else
-				pglColor4f( 0.58f, 0.018f, 0.012f, 0.92f );
-
-			// Validate every source index before entering immediate mode.
-			// A rejected fragment must not leave GL inside an unmatched glBegin.
-			qboolean fragmentValid = true;
-			for( int corner = 0; corner < 3; ++corner )
+			float tint[3] = { 1.0f, 1.0f, 1.0f };
+			if( decal->textureIndex <= 0 )
 			{
-				int vertexIndex = fragment->vertexIndex[corner];
-				if( vertexIndex < 0 || vertexIndex >= m_pSubModel->numverts ||
-					vertexIndex >= MAXSTUDIOVERTS )
-					fragmentValid = false;
-			}
-			if( !fragmentValid )
-				continue;
-
-			pglBegin( GL_POLYGON );
-			for( int vertex = 0; vertex < fragment->numVerts; ++vertex )
-			{
-				const ragdoll_studio_decal_vertex_t *decalVertex =
-					&fragment->verts[vertex];
-				float position[3] = { 0.0f, 0.0f, 0.0f };
-				for( int corner = 0; corner < 3; ++corner )
+				if( decal->bloodColor == 2 )
 				{
-					int vertexIndex = fragment->vertexIndex[corner];
-					for( int axis = 0; axis < 3; ++axis )
-						position[axis] +=
-							decalVertex->barycentric[corner] *
-							g_studio.verts[vertexIndex][axis];
+					tint[0] = 0.82f; tint[1] = 0.68f; tint[2] = 0.12f;
 				}
-				for( int axis = 0; axis < 3; ++axis )
-					position[axis] += decal->normal[axis] * 0.045f;
-				pglTexCoord2f(
-					decalVertex->texcoord[0], decalVertex->texcoord[1] );
-				pglVertex3fv( position );
+				else if( decal->bloodColor == 1 )
+				{
+					tint[0] = 0.12f; tint[1] = 0.42f; tint[2] = 0.08f;
+				}
+				else
+				{
+					tint[0] = 0.58f; tint[1] = 0.018f; tint[2] = 0.012f;
+				}
 			}
+
+			// Triangulate each clipped polygon into the current batch. Per-corner
+			// lighting comes from the original studio normal indices.
+			for( int fan = 1; fan + 1 < fragment->numVerts; ++fan )
+			{
+				const int polygonIndices[3] = { 0, fan, fan + 1 };
+				for( int triCorner = 0; triCorner < 3; ++triCorner )
+				{
+					const studio_decal_vertex_t *decalVertex =
+						&fragment->verts[polygonIndices[triCorner]];
+					float position[3] = { 0.0f, 0.0f, 0.0f };
+					float light[3] = { 0.0f, 0.0f, 0.0f };
+					for( int sourceCorner = 0; sourceCorner < 3; ++sourceCorner )
+					{
+						const float weight = decalVertex->barycentric[sourceCorner];
+						const int vertexIndex = fragment->vertexIndex[sourceCorner];
+						const int normalIndex = fragment->normalIndex[sourceCorner];
+						for( int axis = 0; axis < 3; ++axis )
+						{
+							position[axis] += weight * g_studio.verts[vertexIndex][axis];
+							light[axis] += weight * g_studio.lightvalues[normalIndex][axis];
+						}
+					}
+					for( int axis = 0; axis < 3; ++axis )
+						position[axis] += decal->normal[axis] * 0.045f;
+
+					pglColor4f(
+						bound( 0.0f, light[0] * tint[0], 1.0f ),
+						bound( 0.0f, light[1] * tint[1], 1.0f ),
+						bound( 0.0f, light[2] * tint[2], 1.0f ),
+						entityAlpha * (decal->textureIndex > 0 ? 1.0f : 0.92f) );
+					pglTexCoord2f( decalVertex->texcoord[0], decalVertex->texcoord[1] );
+					pglVertex3fv( position );
+				}
+			}
+		}
+		if( decalDrawing )
+		{
 			pglEnd();
-			if( ( r_ragdoll_studio_decals_debug && r_ragdoll_studio_decals_debug->value > 0.0f ) &&
+			if( r_ragdoll_studio_decals_debug && r_ragdoll_studio_decals_debug->value > 0.0f &&
 				!decal->debugDrawReported )
 			{
 				gEngfuncs.Con_Printf(
-					"[Ragdoll decals] Drawing entity=%d id=%d mesh=%d fragments=%d texture=%d.\n",
-					decal->entityIndex, decal->ragdollID, meshIndex,
-					decal->fragmentCount, texture
-				);
+					"[Studio decals] Drawing entity=%d mesh=%d fragments=%d texture=%d.\n",
+					decal->entityIndex, meshIndex, decal->fragmentCount, texture );
 				decal->debugDrawReported = true;
 			}
 		}
 	}
 
-	if( drawing )
+	if( anyDrawn )
 	{
-		pglDepthMask( GL_TRUE );
-		pglDisable( GL_BLEND );
+		// Return to the state expected by the enclosing studio pass. Opaque
+		// models write depth; translucent models keep alpha blending enabled.
+		if( R_ModelOpaque( RI.currententity->curstate.rendermode ))
+		{
+			pglDepthMask( GL_TRUE );
+			pglDisable( GL_BLEND );
+		}
+		else
+		{
+			pglDepthMask( GL_FALSE );
+			pglEnable( GL_BLEND );
+			pglBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
+		}
 		pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
 	}
 }
 
-static int R_StudioDecalShoot(
+static int R_StudioQueueDecal(
 	int entityIndex, int ragdollID, int boneIndex,
 	const float *rayStart, const float *impactPosition,
-	float radius, int bloodColor )
+	float radius, int bloodColor, int textureIndex, int flags )
 {
-	if( entityIndex <= 0 || ragdollID <= 0 || !rayStart || !impactPosition ||
-		boneIndex < 0 || boneIndex >= MAXSTUDIOBONES ||
+	if( entityIndex <= 0 || ragdollID < 0 || !rayStart || !impactPosition ||
+		(ragdollID > 0 && (boneIndex < 0 || boneIndex >= MAXSTUDIOBONES ||
+			textureIndex != 0 || bloodColor < 0 || bloodColor > 2)) ||
+		(ragdollID == 0 && (boneIndex != -1 || textureIndex <= 0)) ||
 		!( radius >= 0.5f && radius <= 32.0f ) ||
 		!R_StudioDecalFinite3( rayStart ) ||
 		!R_StudioDecalFinite3( impactPosition ))
 	{
 		if( ( r_ragdoll_studio_decals_debug && r_ragdoll_studio_decals_debug->value > 0.0f ) )
 			gEngfuncs.Con_Printf(
-				"[Ragdoll decals] Engine rejected API input: entity=%d id=%d bone=%d radius=%.2f.\n",
+				"[Studio decals] Engine rejected API input: entity=%d id=%d bone=%d radius=%.2f.\n",
 				entityIndex, ragdollID, boneIndex, radius
 			);
 		return 0;
 	}
 
-	for( int i = 0; i < MAX_RAGDOLL_STUDIO_DECALS; ++i )
+	for( int i = 0; i < MAX_STUDIO_DECAL_RECORDS; ++i )
 	{
-		ragdoll_studio_decal_t *decal = &g_RagdollStudioDecals[i];
+		studio_decal_t *decal = &g_StudioDecals[i];
 		if( !decal->used || decal->entityIndex != entityIndex )
 			continue;
 
-		if( decal->ragdollID != ragdollID )
+		if( ragdollID > 0 && decal->ragdollID > 0 && decal->ragdollID != ragdollID )
 		{
 			decal->used = false;
 			continue;
 		}
 
-		qboolean duplicate = decal->bloodColor == bloodColor &&
+		qboolean duplicate = decal->textureIndex == textureIndex &&
+			decal->bloodColor == bloodColor &&
 			fabsf( decal->radius - radius ) < 0.05f;
 		for( int axis = 0; axis < 3 && duplicate; ++axis )
 			if( fabsf( decal->rayStart[axis] - rayStart[axis] ) > 0.15f ||
@@ -4250,33 +4321,60 @@ static int R_StudioDecalShoot(
 			return 1;
 	}
 
-	int slot = -1;
-	uint oldestAge = 0xFFFFFFFFu;
-	for( int i = 0; i < MAX_RAGDOLL_STUDIO_DECALS; ++i )
+	const int totalLimit = bound( 1, (int)r_studio_decals_limit.value, MAX_STUDIO_DECAL_RECORDS );
+	const int entityLimit = bound( 1, (int)r_studio_decals_per_entity.value, totalLimit );
+	int usedCount = 0;
+	int entityCount = 0;
+	int freeSlot = -1;
+	int oldestGlobalSlot = -1;
+	int oldestEntitySlot = -1;
+	uint oldestGlobalAge = 0xFFFFFFFFu;
+	uint oldestEntityAge = 0xFFFFFFFFu;
+	for( int i = 0; i < MAX_STUDIO_DECAL_RECORDS; ++i )
 	{
-		if( !g_RagdollStudioDecals[i].used )
+		studio_decal_t *candidate = &g_StudioDecals[i];
+		if( !candidate->used )
 		{
-			slot = i;
-			break;
+			if( freeSlot < 0 ) freeSlot = i;
+			continue;
 		}
-		if( g_RagdollStudioDecals[i].age < oldestAge )
+		++usedCount;
+		if( candidate->age < oldestGlobalAge )
 		{
-			oldestAge = g_RagdollStudioDecals[i].age;
-			slot = i;
+			oldestGlobalAge = candidate->age;
+			oldestGlobalSlot = i;
+		}
+		if( candidate->entityIndex == entityIndex )
+		{
+			++entityCount;
+			if( candidate->age < oldestEntityAge )
+			{
+				oldestEntityAge = candidate->age;
+				oldestEntitySlot = i;
+			}
 		}
 	}
+	int slot = -1;
+	if( entityCount >= entityLimit )
+		slot = oldestEntitySlot;
+	else if( usedCount >= totalLimit )
+		slot = oldestGlobalSlot;
+	else
+		slot = freeSlot;
 	if( slot < 0 )
 		return 0;
 
-	ragdoll_studio_decal_t *decal = &g_RagdollStudioDecals[slot];
+	studio_decal_t *decal = &g_StudioDecals[slot];
 	memset( decal, 0, sizeof( *decal ));
 	decal->used = true;
 	decal->entityIndex = entityIndex;
 	decal->ragdollID = ragdollID;
 	decal->boneIndex = boneIndex;
 	decal->bloodColor = bloodColor;
-	decal->radius = bound( 1.0f, radius, 12.0f );
-	decal->age = ++g_RagdollStudioDecalClock;
+	decal->textureIndex = textureIndex;
+	decal->flags = flags;
+	decal->radius = bound( 1.0f, radius, 32.0f );
+	decal->age = ++g_StudioDecalClock;
 	for( int axis = 0; axis < 3; ++axis )
 	{
 		decal->rayStart[axis] = rayStart[axis];
@@ -4284,7 +4382,7 @@ static int R_StudioDecalShoot(
 	}
 	if( ( r_ragdoll_studio_decals_debug && r_ragdoll_studio_decals_debug->value > 0.0f ) )
 		gEngfuncs.Con_Printf(
-			"[Ragdoll decals] Engine queued: entity=%d id=%d bone=%d radius=%.2f start=(%.1f %.1f %.1f) impact=(%.1f %.1f %.1f).\n",
+			"[Studio decals] Engine queued: entity=%d id=%d bone=%d radius=%.2f start=(%.1f %.1f %.1f) impact=(%.1f %.1f %.1f).\n",
 			entityIndex, ragdollID, boneIndex, decal->radius,
 			rayStart[0], rayStart[1], rayStart[2],
 			impactPosition[0], impactPosition[1], impactPosition[2]
@@ -4292,20 +4390,51 @@ static int R_StudioDecalShoot(
 	return 1;
 }
 
-static void R_StudioClearRagdollDecals( int entityIndex )
+static int R_StudioDecalShoot(
+	int entityIndex, int ragdollID, int boneIndex,
+	const float *rayStart, const float *impactPosition,
+	float radius, int bloodColor )
+{
+	return R_StudioQueueDecal(
+		entityIndex, ragdollID, boneIndex, rayStart, impactPosition,
+		radius, bloodColor, 0, 0 );
+}
+
+static int R_StudioDecalProject(
+	int entityIndex, const float *rayStart, const float *impactPosition,
+	int textureIndex, int flags, float scale )
+{
+	if( !r_studio_decals.value || textureIndex <= 0 || textureIndex >= MAX_TEXTURES ||
+		!rayStart || !impactPosition ||
+		!R_StudioDecalFinite3( rayStart ) ||
+		!R_StudioDecalFinite3( impactPosition ))
+		return 0;
+
+	int width = 1, height = 1;
+	R_GetDecalDimensions( textureIndex, &width, &height );
+	const float decalScale = bound( 0.01f, scale, 16.0f );
+	const float radius = bound(
+		1.0f, Q_max( width, height ) * 0.25f / decalScale, 32.0f );
+
+	return R_StudioQueueDecal(
+		entityIndex, 0, -1, rayStart, impactPosition,
+		radius, -1, textureIndex, flags );
+}
+
+static void R_StudioClearDecals( int entityIndex )
 {
 	if( entityIndex <= 0 )
 	{
-		memset( g_RagdollStudioDecals, 0, sizeof( g_RagdollStudioDecals ));
-		g_RagdollStudioDecalClock = 0;
+		memset( g_StudioDecals, 0, sizeof( g_StudioDecals ));
+		g_StudioDecalClock = 0;
 		return;
 	}
 
-	for( int i = 0; i < MAX_RAGDOLL_STUDIO_DECALS; ++i )
+	for( int i = 0; i < MAX_STUDIO_DECAL_RECORDS; ++i )
 	{
-		if( g_RagdollStudioDecals[i].used &&
-			g_RagdollStudioDecals[i].entityIndex == entityIndex )
-			memset( &g_RagdollStudioDecals[i], 0, sizeof( g_RagdollStudioDecals[i] ));
+		if( g_StudioDecals[i].used &&
+			g_StudioDecals[i].entityIndex == entityIndex )
+			memset( &g_StudioDecals[i], 0, sizeof( g_StudioDecals[i] ));
 	}
 }
 
@@ -5959,7 +6088,7 @@ static void R_StudioDrawPoints( void )
 	if( !g_studioDepthOnly && m_pStudioHeader && m_nCurrentBodyPartIndex == 0 && !g_nForceFaceFlags )
 	{
 		int selectedBodyPart = m_nCurrentBodyPartIndex;
-		R_StudioResolvePendingRagdollDecals();
+		R_StudioResolvePendingDecals();
 		R_StudioSetupModel( selectedBodyPart, NULL, NULL );
 	}
 
@@ -6232,9 +6361,8 @@ static void R_StudioDrawPoints( void )
 
 		r_stats.c_studio_polys += pmesh->numtris;
 		tr.blend = oldblend;
-		R_StudioDrawRagdollDecalsForMesh( pmesh );
-		if( RI.currententity->curstate.rendermode == kRenderNormal )
-			R_StudioSetupSkin( m_pStudioHeader, pskinref[pmesh->skinref] );
+		R_StudioDrawDecalsForMesh( pmesh );
+		R_StudioSetupSkin( m_pStudioHeader, pskinref[pmesh->skinref] );
 	}
 }
 
@@ -7794,7 +7922,8 @@ qboolean R_StudioFillAPI( engine_studio_api_t *api, r_studio_interface_t *pDefau
 	api->GL_StudioDrawShadow     = GL_StudioDrawShadow;
 	api->GL_SetRenderMode        = GL_StudioSetRenderMode;
 	api->StudioDecalShoot         = R_StudioDecalShoot;
-	api->StudioClearDecals        = R_StudioClearRagdollDecals;
+	api->StudioClearDecals        = R_StudioClearDecals;
+	api->StudioDecalProject       = R_StudioDecalProject;
 	api->StudioSetRenderamt      = R_StudioSetRenderamt;
 	api->StudioSetCullState      = R_StudioSetCullState;
 	api->StudioRenderShadow      = R_StudioRenderShadow;

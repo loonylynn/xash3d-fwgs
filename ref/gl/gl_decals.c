@@ -130,7 +130,7 @@ static decal_t *R_DecalAlloc( decal_t *pdecal )
 //-----------------------------------------------------------------------------
 // find decal image and grab size from it
 //-----------------------------------------------------------------------------
-static void R_GetDecalDimensions( int texture, int *width, int *height )
+void R_GetDecalDimensions( int texture, int *width, int *height )
 {
 	if( width ) *width = 1;	// to avoid divide by zero
 	if( height ) *height = 1;
