@@ -28,12 +28,14 @@ implementation verbatim.
 ## Current limitations
 
 - The atlas still contains two cascades, not PrimeXT's four.
-- Entity casters are still Studio and Alias models. Static BSP world surfaces and
-  brush-model casters are not yet part of the depth pass.
-- World surfaces receive the resulting shadows. Studio-model and brush receivers
-  are not yet implemented.
+- Opaque brush entities, Studio models, and Alias models can cast into both cascades.
+  Static BSP world geometry remains a non-caster.
+- Visible BSP world polygons and opaque brush, Studio, and Alias entity surfaces
+  receive the resulting shadows.
+- Entity receivers use a camera-depth prepass and a shadow-only overlay pass. This
+  keeps the nearest visible model surface from being darkened by hidden triangles.
 - Light-space depth range remains conservative rather than being cropped from exact
-  caster bounds. This avoids excluding off-screen entity casters in this first port.
+  caster bounds. This avoids excluding off-screen entity casters.
 - Omnidirectional point-light and projected spotlight shadow maps remain separate,
   unimplemented features.
 
