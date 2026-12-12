@@ -381,7 +381,31 @@ void R_DrawEntityShadowReceivers( qboolean applyShadow )
 
 	byte visited[MAX_EDICTS + 1] = { 0 };
 	for( uint i = 0; i < tr.draw_list->num_solid_entities; ++i )
+	{
 		R_DrawOneEntityShadowReceiver( tr.draw_list->solid_entities[i], visited, savedViewEnt );
+
+		// The legacy depth renderers deliberately disable blending. Reapply the
+		// overlay state before drawing the next model receiver.
+		if( applyShadow )
+		{
+			pglDepthMask( GL_FALSE );
+			pglDepthFunc( GL_EQUAL );
+			pglEnable( GL_DEPTH_TEST );
+			pglEnable( GL_BLEND );
+			pglBlendFunc( GL_DST_COLOR, GL_ZERO );
+			pglDisable( GL_FOG );
+			pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+		}
+		else
+		{
+			pglColorMask( GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE );
+			pglDepthMask( GL_TRUE );
+			pglDepthFunc( GL_LEQUAL );
+			pglEnable( GL_DEPTH_TEST );
+			pglDisable( GL_BLEND );
+			pglDisable( GL_FOG );
+		}
+	}
 
 	GL_CleanUpTextureUnits( 0 );
 	GL_SelectTexture( XASH_TEXTURE0 );
