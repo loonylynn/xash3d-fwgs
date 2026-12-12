@@ -141,7 +141,7 @@ static void Grass_AddType( const char *surface, const char *texture, float densi
 	type->max_scale = Grass_Clamp( maxScale, type->min_scale, 8.0f );
 	type->seed = seed;
 
-	if( texture && texture[0] )
+	if( texture && texture[0] && !(texture[0] == '-' && texture[1] == '\0') )
 		type->texture = GL_LoadTexture( texture, NULL, 0, TF_HAS_ALPHA | TF_CLAMP );
 	if( !type->texture )
 	{
