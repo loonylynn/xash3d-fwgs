@@ -81,7 +81,7 @@ GNU General Public License for more details.
 // 19. Added R_Set2DOffset. Translates everything drawn in 2D mode, including TriAPI, by the given
 //     screen-space offset until it's changed again. Used to draw VGUI panels in their own coordinates.
 // 20. R_ClearAllDecals now accepts includePermanent argument.
-#define REF_API_VERSION 20
+#define REF_API_VERSION 21
 
 #define TF_SKY		(TF_SKYSIDE|TF_NOMIPMAP|TF_ALLOW_NEAREST)
 #define TF_FONT		(TF_NOMIPMAP|TF_CLAMP|TF_ALLOW_NEAREST)
@@ -666,6 +666,9 @@ typedef struct ref_interface_s
 
 	// vgui drawing implementation
 	void	(*VGUI_SetupDrawing)( qboolean rect );
+
+	// Restore a studio decal captured by R_CreateDecalList.
+	void	(*R_RestoreStudioDecal)( const struct decallist_s *entry, int textureIndex );
 } ref_interface_t;
 
 typedef int (*REFAPI)( int version, ref_interface_t *pFunctionTable, ref_api_t* engfuncs, ref_globals_t *pGlobals );

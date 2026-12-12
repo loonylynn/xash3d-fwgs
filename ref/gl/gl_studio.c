@@ -364,10 +364,15 @@ static double g_studioLightingLastSetupDumpTime[STUDIO_AMBIENT_CACHE_COUNT];
 #define MAX_STUDIO_DECAL_FRAGMENTS    64
 #define MAX_STUDIO_DECAL_POLY_VERTS   12
 
+#ifndef FDECAL_STUDIO
+#define FDECAL_STUDIO (1U << 6)
+#endif
+
 typedef struct studio_decal_vertex_s
 {
 	float barycentric[3];
 	float texcoord[2];
+	float baseTexcoord[2];
 } studio_decal_vertex_t;
 
 typedef struct studio_decal_fragment_s
@@ -3207,7 +3212,8 @@ static void R_StudioSetupModel( int bodypart, void **ppbodypart, void **ppsubmod
 }
 
 typedef void (*studio_decal_triangle_callback_t)(
-	int meshIndex, int i0, int i1, int i2, int n0, int n1, int n2, void *context );
+	int meshIndex, int i0, int i1, int i2, int n0, int n1, int n2,
+	const float baseTexcoords[3][2], void *context );
 
 typedef struct studio_decal_clip_vertex_s
 {
@@ -3248,6 +3254,52 @@ static float R_StudioDecalNormalize3( float *v )
 }
 
 /*
+ * Resolve the active skin texture through the selected skin family. Player
+ * remapping is respected so dimensions and UV flags match the drawn texture.
+ */
+static mstudiotexture_t *R_StudioGetDecalMeshTexture( const mstudiomesh_t *mesh )
+{
+	if( !mesh || !m_pStudioHeader || !RI.currententity )
+		return NULL;
+
+	const int headerLength = m_pStudioHeader->length;
+	const int numSkinRefs = m_pStudioHeader->numskinref;
+	const int numSkinFamilies = m_pStudioHeader->numskinfamilies;
+	if( headerLength <= 0 || numSkinRefs <= 0 || numSkinFamilies <= 0 ||
+		mesh->skinref < 0 || mesh->skinref >= numSkinRefs ||
+		m_pStudioHeader->skinindex <= 0 ||
+		m_pStudioHeader->skinindex >= headerLength )
+		return NULL;
+
+	const int skin = ( RI.currententity->curstate.skin >= 0 &&
+		RI.currententity->curstate.skin < numSkinFamilies ) ?
+		RI.currententity->curstate.skin : 0;
+	const int skinRef = skin * numSkinRefs + mesh->skinref;
+	const int availableSkinRefs =
+		( headerLength - m_pStudioHeader->skinindex ) / (int)sizeof( short );
+	if( skinRef < 0 || skinRef >= availableSkinRefs )
+		return NULL;
+
+	const short *skinRefs =
+		(const short *)((const byte *)m_pStudioHeader + m_pStudioHeader->skinindex);
+	const int textureIndex = skinRefs[skinRef];
+	if( textureIndex < 0 || textureIndex >= m_pStudioHeader->numtextures )
+		return NULL;
+
+	mstudiotexture_t *textures = R_StudioGetTexture( RI.currententity );
+	if( !textures )
+	{
+		if( m_pStudioHeader->textureindex <= 0 ||
+			m_pStudioHeader->textureindex >= headerLength ||
+			m_pStudioHeader->numtextures >
+				( headerLength - m_pStudioHeader->textureindex ) / (int)sizeof( mstudiotexture_t ))
+			return NULL;
+		textures = (mstudiotexture_t *)((byte *)m_pStudioHeader + m_pStudioHeader->textureindex);
+	}
+	return &textures[textureIndex];
+}
+
+/*
  * Walk exactly the same four-short studio command records as the renderer.
  * The vertex indices are therefore the ones used by R_StudioSubmitMesh.
  */
@@ -3281,6 +3333,13 @@ static void R_StudioForEachSubModelTriangle(
 			mesh->numtris > ( headerLength - mesh->triindex ) / (int)( 4 * sizeof( short ) ) )
 			continue;
 
+		mstudiotexture_t *meshTexture = R_StudioGetDecalMeshTexture( mesh );
+		const qboolean floatUV = meshTexture &&
+			FBitSet( meshTexture->flags, STUDIO_NF_UV_COORDS );
+		const float inverseWidth = meshTexture && meshTexture->width > 0 ?
+			1.0f / meshTexture->width : 0.0f;
+		const float inverseHeight = meshTexture && meshTexture->height > 0 ?
+			1.0f / meshTexture->height : 0.0f;
 		const short *command = (const short *)( headerBytes + mesh->triindex );
 		const short *commandEnd =
 			(const short *)( headerBytes + headerLength );
@@ -3328,13 +3387,30 @@ static void R_StudioForEachSubModelTriangle(
 				int n0 = command[a * 4 + 1];
 				int n1 = command[b * 4 + 1];
 				int n2 = command[c * 4 + 1];
+				float baseTexcoords[3][2] = { { 0.0f, 0.0f }, { 0.0f, 0.0f }, { 0.0f, 0.0f } };
+				const int sourceCorners[3] = { a, b, c };
+				for( int corner = 0; corner < 3; ++corner )
+				{
+					const short *source = &command[sourceCorners[corner] * 4];
+					if( floatUV )
+					{
+						baseTexcoords[corner][0] = HalfToFloat( source[2] );
+						baseTexcoords[corner][1] = HalfToFloat( source[3] );
+					}
+					else
+					{
+						baseTexcoords[corner][0] = source[2] * inverseWidth;
+						baseTexcoords[corner][1] = source[3] * inverseHeight;
+					}
+				}
 				if( i0 >= 0 && i0 < m_pSubModel->numverts &&
 					i1 >= 0 && i1 < m_pSubModel->numverts &&
 					i2 >= 0 && i2 < m_pSubModel->numverts &&
 					n0 >= 0 && n0 < m_pSubModel->numnorms &&
 					n1 >= 0 && n1 < m_pSubModel->numnorms &&
 					n2 >= 0 && n2 < m_pSubModel->numnorms )
-					callback( meshIndex, i0, i1, i2, n0, n1, n2, context );
+					callback( meshIndex, i0, i1, i2, n0, n1, n2,
+						baseTexcoords, context );
 
 				++trianglesVisited;
 			}
@@ -3581,9 +3657,10 @@ static qboolean R_StudioDecalTriangleTouchesBone(
 }
 
 static void R_StudioFindDecalAnchorTriangle(
-	int meshIndex, int i0, int i1, int i2, int n0, int n1, int n2, void *opaque )
+	int meshIndex, int i0, int i1, int i2, int n0, int n1, int n2,
+	const float baseTexcoords[3][2], void *opaque )
 {
-	(void)meshIndex; (void)n0; (void)n1; (void)n2;
+	(void)meshIndex; (void)n0; (void)n1; (void)n2; (void)baseTexcoords;
 	studio_decal_anchor_context_t *context =
 		(studio_decal_anchor_context_t *)opaque;
 	const float *a = g_studio.verts[i0];
@@ -3677,7 +3754,8 @@ typedef struct studio_decal_project_context_s
 } studio_decal_project_context_t;
 
 static void R_StudioProjectDecalTriangle(
-	int meshIndex, int i0, int i1, int i2, int n0, int n1, int n2, void *opaque )
+	int meshIndex, int i0, int i1, int i2, int n0, int n1, int n2,
+	const float baseTexcoords[3][2], void *opaque )
 {
 	studio_decal_project_context_t *context =
 		(studio_decal_project_context_t *)opaque;
@@ -3772,6 +3850,13 @@ static void R_StudioProjectDecalTriangle(
 			0.5f + polygon[vertex].u / ( 2.0f * decal->radius );
 		fragment->verts[vertex].texcoord[1] =
 			0.5f + polygon[vertex].v / ( 2.0f * decal->radius );
+		for( int axis = 0; axis < 2; ++axis )
+		{
+			float uv = 0.0f;
+			for( int corner = 0; corner < 3; ++corner )
+				uv += polygon[vertex].barycentric[corner] * baseTexcoords[corner][axis];
+			fragment->verts[vertex].baseTexcoord[axis] = uv;
+		}
 	}
 	++decal->fragmentCount;
 }
@@ -3887,6 +3972,37 @@ static void R_StudioResolvePendingDecals( void )
 	if( !RI.currententity || !m_pStudioHeader ||
 		RI.currententity->index <= 0 || !RI.currententity->model )
 		return;
+
+	/*
+	 * Bodygroups and LOD implementations that select another studio submodel
+	 * can replace command topology after an impact. Preserve its original ray
+	 * and reproject it against the newly selected submodel.
+	 */
+	for( int i = 0; i < MAX_STUDIO_DECAL_RECORDS; ++i )
+	{
+		studio_decal_t *decal = &g_StudioDecals[i];
+		if( !decal->used || !decal->projected ||
+			decal->entityIndex != RI.currententity->index ||
+			decal->model != RI.currententity->model ||
+			decal->fragmentCount <= 0 )
+			continue;
+
+		const studio_decal_fragment_t *first = &decal->fragments[0];
+		if( first->bodypartIndex < 0 ||
+			first->bodypartIndex >= m_pStudioHeader->numbodyparts )
+		{
+			decal->projected = false;
+			decal->fragmentCount = 0;
+			continue;
+		}
+
+		R_StudioSetupModel( first->bodypartIndex, NULL, NULL );
+		if( !m_pSubModel || m_nCurrentSubModelIndex != first->submodelIndex )
+		{
+			decal->projected = false;
+			decal->fragmentCount = 0;
+		}
+	}
 
 	int pendingSlots[MAX_STUDIO_DECAL_RECORDS];
 	studio_decal_anchor_candidate_t candidates[MAX_STUDIO_DECAL_RECORDS];
@@ -4121,7 +4237,54 @@ static int R_StudioGetGeneratedBloodDecalTexture( void )
 	return g_StudioBloodDecalTexture;
 }
 
-static void R_StudioDrawDecalsForMesh( mstudiomesh_t *mesh )
+#ifndef GL_COMBINE
+#define GL_COMBINE 0x8570
+#endif
+#ifndef GL_COMBINE_RGB
+#define GL_COMBINE_RGB 0x8571
+#endif
+#ifndef GL_COMBINE_ALPHA
+#define GL_COMBINE_ALPHA 0x8572
+#endif
+#ifndef GL_SOURCE0_RGB
+#define GL_SOURCE0_RGB 0x8580
+#endif
+#ifndef GL_SOURCE0_ALPHA
+#define GL_SOURCE0_ALPHA 0x8588
+#endif
+#ifndef GL_SOURCE1_ALPHA
+#define GL_SOURCE1_ALPHA 0x8589
+#endif
+#ifndef GL_OPERAND0_RGB
+#define GL_OPERAND0_RGB 0x8590
+#endif
+#ifndef GL_OPERAND0_ALPHA
+#define GL_OPERAND0_ALPHA 0x8598
+#endif
+#ifndef GL_OPERAND1_ALPHA
+#define GL_OPERAND1_ALPHA 0x8599
+#endif
+#ifndef GL_PREVIOUS
+#define GL_PREVIOUS 0x8578
+#endif
+#ifndef GL_SRC_COLOR
+#define GL_SRC_COLOR 0x0300
+#endif
+#ifndef GL_SRC_ALPHA
+#define GL_SRC_ALPHA 0x0302
+#endif
+
+static qboolean R_StudioCanMaskDecalAlpha( void )
+{
+	const qboolean multitexture =
+		GL_Support( GL_ARB_MULTITEXTURE ) ||
+		glConfig.version_major > 1 ||
+		( glConfig.version_major == 1 && glConfig.version_minor >= 3 );
+	return multitexture && glConfig.max_texture_units > 1;
+}
+
+static void R_StudioDrawDecalsForMesh(
+	mstudiomesh_t *mesh, mstudiotexture_t *meshTexture, uint meshFlags )
 {
 	if( !RI.currententity || !mesh || g_nForceFaceFlags != 0 ||
 		RI.currententity->curstate.rendermode == kRenderTransAdd )
@@ -4137,6 +4300,13 @@ static void R_StudioDrawDecalsForMesh( mstudiomesh_t *mesh )
 	if( !R_ModelOpaque( RI.currententity->curstate.rendermode ))
 		entityAlpha = bound( 0.0f, RI.currententity->curstate.renderamt / 255.0f, 1.0f );
 	if( entityAlpha <= 0.0f )
+		return;
+
+	const qboolean maskedMesh = FBitSet( meshFlags, STUDIO_NF_MASKED );
+	const qboolean alphaMask = maskedMesh && meshTexture &&
+		meshTexture->index > 0 && R_StudioCanMaskDecalAlpha();
+	/* Never let marks bleed through masked holes on single-stage hardware. */
+	if( maskedMesh && !alphaMask )
 		return;
 
 	qboolean anyDrawn = false;
@@ -4182,8 +4352,26 @@ static void R_StudioDrawDecalsForMesh( mstudiomesh_t *mesh )
 
 			if( !decalDrawing )
 			{
+				GL_SelectTexture( XASH_TEXTURE0 );
 				GL_Bind( XASH_TEXTURE0, texture );
 				pglEnable( GL_TEXTURE_2D );
+				pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
+				if( alphaMask )
+				{
+					GL_SelectTexture( XASH_TEXTURE1 );
+					GL_Bind( XASH_TEXTURE1, meshTexture->index );
+					pglEnable( GL_TEXTURE_2D );
+					pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE );
+					pglTexEnvi( GL_TEXTURE_ENV, GL_COMBINE_RGB, GL_REPLACE );
+					pglTexEnvi( GL_TEXTURE_ENV, GL_SOURCE0_RGB, GL_PREVIOUS );
+					pglTexEnvi( GL_TEXTURE_ENV, GL_OPERAND0_RGB, GL_SRC_COLOR );
+					pglTexEnvi( GL_TEXTURE_ENV, GL_COMBINE_ALPHA, GL_MODULATE );
+					pglTexEnvi( GL_TEXTURE_ENV, GL_SOURCE0_ALPHA, GL_PREVIOUS );
+					pglTexEnvi( GL_TEXTURE_ENV, GL_OPERAND0_ALPHA, GL_SRC_ALPHA );
+					pglTexEnvi( GL_TEXTURE_ENV, GL_SOURCE1_ALPHA, GL_TEXTURE );
+					pglTexEnvi( GL_TEXTURE_ENV, GL_OPERAND1_ALPHA, GL_SRC_ALPHA );
+					GL_SelectTexture( XASH_TEXTURE0 );
+				}
 				pglEnable( GL_BLEND );
 				pglBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
 				pglDepthMask( GL_FALSE );
@@ -4239,6 +4427,11 @@ static void R_StudioDrawDecalsForMesh( mstudiomesh_t *mesh )
 						bound( 0.0f, light[1] * tint[1], 1.0f ),
 						bound( 0.0f, light[2] * tint[2], 1.0f ),
 						entityAlpha * (decal->textureIndex > 0 ? 1.0f : 0.92f) );
+					if( alphaMask )
+						GL_MultiTexCoord2f(
+							XASH_TEXTURE1,
+						decalVertex->baseTexcoord[0],
+						decalVertex->baseTexcoord[1] );
 					pglTexCoord2f( decalVertex->texcoord[0], decalVertex->texcoord[1] );
 					pglVertex3fv( position );
 				}
@@ -4260,6 +4453,14 @@ static void R_StudioDrawDecalsForMesh( mstudiomesh_t *mesh )
 
 	if( anyDrawn )
 	{
+		if( alphaMask )
+		{
+			GL_SelectTexture( XASH_TEXTURE1 );
+			pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
+			pglDisable( GL_TEXTURE_2D );
+			GL_SelectTexture( XASH_TEXTURE0 );
+			pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
+		}
 		// Return to the state expected by the enclosing studio pass. Opaque
 		// models write depth; translucent models keep alpha blending enabled.
 		if( R_ModelOpaque( RI.currententity->curstate.rendermode ))
@@ -4285,7 +4486,9 @@ static int R_StudioQueueDecal(
 	if( entityIndex <= 0 || ragdollID < 0 || !rayStart || !impactPosition ||
 		(ragdollID > 0 && (boneIndex < 0 || boneIndex >= MAXSTUDIOBONES ||
 			textureIndex != 0 || bloodColor < 0 || bloodColor > 2)) ||
-		(ragdollID == 0 && (boneIndex != -1 || textureIndex <= 0)) ||
+		(ragdollID == 0 && (boneIndex != -1 ||
+			(textureIndex == 0 && (bloodColor < 0 || bloodColor > 2)) ||
+			(textureIndex > 0 && bloodColor != -1) || textureIndex < 0)) ||
 		!( radius >= 0.5f && radius <= 32.0f ) ||
 		!R_StudioDecalFinite3( rayStart ) ||
 		!R_StudioDecalFinite3( impactPosition ))
@@ -4421,7 +4624,109 @@ static int R_StudioDecalProject(
 		radius, -1, textureIndex, flags );
 }
 
-static void R_StudioClearDecals( int entityIndex )
+#define STUDIO_DECAL_SAVE_TAG 0x5354
+
+/*
+ * Append renderer-owned studio decals to the engine's existing save list.
+ * Only impact data is serialized; barycentric fragments are rebuilt against
+ * the restored model so vertex and normal indices never survive topology changes.
+ */
+int R_StudioCreateDecalList( decallist_t *pList, int count )
+{
+	if( !pList || count < 0 )
+		return 0;
+
+	int added = 0;
+	for( int i = 0; i < MAX_STUDIO_DECAL_RECORDS; ++i )
+	{
+		const studio_decal_t *decal = &g_StudioDecals[i];
+		if( !decal->used || decal->entityIndex <= 0 ||
+			count + added >= MAX_RENDER_DECALS * 2 )
+			continue;
+
+		decallist_t *entry = &pList[count + added];
+		memset( entry, 0, sizeof( *entry ));
+		entry->entityIndex = (short)decal->entityIndex;
+		entry->depth = (byte)( decal->age & 0xFF );
+		entry->flags = FDECAL_STUDIO;
+		entry->scale = decal->radius;
+
+		float saveNormal[3];
+		if( decal->projected && R_StudioDecalFinite3( decal->normal ))
+		{
+			VectorCopy( decal->normal, saveNormal );
+			VectorCopy( decal->anchorPosition, entry->position );
+		}
+		else
+		{
+			VectorSubtract( decal->rayStart, decal->impactPosition, saveNormal );
+			VectorCopy( decal->impactPosition, entry->position );
+		}
+		if( !R_StudioDecalFinite3( entry->position ) ||
+			!R_StudioDecalFinite3( saveNormal ) ||
+			R_StudioDecalNormalize3( saveNormal ) < 0.0001f )
+			continue;
+		VectorCopy( saveNormal, entry->impactPlaneNormal );
+
+		entry->studio_state.sequence = STUDIO_DECAL_SAVE_TAG;
+		entry->studio_state.frame = 1;
+		entry->studio_state.skin = decal->textureIndex > 0 ? 1 : 2;
+		entry->studio_state.body = decal->bloodColor >= 0 ?
+			(byte)bound( 0, decal->bloodColor, 2 ) : 0;
+		memcpy( entry->studio_state.poseparam, &decal->flags, sizeof( decal->flags ));
+
+		if( decal->textureIndex > 0 )
+		{
+			if( !R_GetTexture( decal->textureIndex ) ||
+				!R_GetTexture( decal->textureIndex )->name )
+				continue;
+			COM_FileBase( R_GetTexture( decal->textureIndex )->name,
+				entry->name, sizeof( entry->name ));
+			if( !entry->name[0] )
+				continue;
+		}
+		else
+		{
+			Q_strncpy( entry->name, "studio_bloodmark", sizeof( entry->name ));
+		}
+
+		++added;
+	}
+	return added;
+}
+
+/*
+ * Restore a serialized studio mark as a pending projection. The server
+ * resolves ordinary decal names back to texture indices before this call.
+ */
+void R_StudioRestoreDecal( const decallist_t *entry, int textureIndex )
+{
+	if( !entry || entry->studio_state.sequence != STUDIO_DECAL_SAVE_TAG ||
+		entry->entityIndex <= 0 ||
+		!R_StudioDecalFinite3( entry->position ) ||
+		!R_StudioDecalFinite3( entry->impactPlaneNormal ))
+		return;
+
+	const qboolean bloodMark = entry->studio_state.skin == 2;
+	if( !bloodMark && ( entry->studio_state.skin != 1 || textureIndex <= 0 ))
+		return;
+
+	const int bloodColor = bloodMark ?
+		bound( 0, (int)entry->studio_state.body, 2 ) : -1;
+	int flags = 0;
+	memcpy( &flags, entry->studio_state.poseparam, sizeof( flags ));
+	const float radius = bound( 0.5f, entry->scale, 32.0f );
+	float rayStart[3];
+	for( int axis = 0; axis < 3; ++axis )
+		rayStart[axis] = entry->position[axis] +
+			entry->impactPlaneNormal[axis] * 64.0f;
+
+	R_StudioQueueDecal(
+		entry->entityIndex, 0, -1, rayStart, entry->position,
+		radius, bloodColor, bloodMark ? 0 : textureIndex, flags );
+}
+
+void R_StudioClearDecals( int entityIndex )
 {
 	if( entityIndex <= 0 )
 	{
@@ -6099,6 +6404,9 @@ static void R_StudioDrawPoints( void )
 
 	int m_skinnum = RI.currententity->curstate.skin;
 	mstudiotexture_t *ptexture = (mstudiotexture_t *)((byte *)m_pStudioHeader + m_pStudioHeader->textureindex);
+	mstudiotexture_t *decalTextures = R_StudioGetTexture( RI.currententity );
+	if( !decalTextures )
+		decalTextures = ptexture;
 	byte *pvertbone = ((byte *)m_pStudioHeader + m_pSubModel->vertinfoindex);
 	byte *pnormbone = ((byte *)m_pStudioHeader + m_pSubModel->norminfoindex);
 
@@ -6361,7 +6669,8 @@ static void R_StudioDrawPoints( void )
 
 		r_stats.c_studio_polys += pmesh->numtris;
 		tr.blend = oldblend;
-		R_StudioDrawDecalsForMesh( pmesh );
+		R_StudioDrawDecalsForMesh(
+			pmesh, &decalTextures[pskinref[pmesh->skinref]], g_nFaceFlags );
 		R_StudioSetupSkin( m_pStudioHeader, pskinref[pmesh->skinref] );
 	}
 }

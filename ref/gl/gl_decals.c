@@ -1158,6 +1158,7 @@ int R_CreateDecalList( decallist_t *pList )
 			total = DecalListAdd( pList, total );
 		}
 
+		total += R_StudioCreateDecalList( pList, total );
 		if( gEngfuncs.drawFuncs->R_CreateStudioDecalList )
 		{
 			total += gEngfuncs.drawFuncs->R_CreateStudioDecalList( pList, total );
@@ -1237,6 +1238,7 @@ void R_ClearAllDecals( qboolean includePermanent )
 		R_DecalUnlink( pdecal );
 	}
 
+	R_StudioClearDecals( 0 );
 	if( gEngfuncs.drawFuncs->R_ClearStudioDecals )
 	{
 		gEngfuncs.drawFuncs->R_ClearStudioDecals();

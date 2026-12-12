@@ -29,3 +29,12 @@ marks continue to follow multi-bone deformation on ragdolls.
 
 The ordinary impact names and texture lookup reuse the existing GoldSrc/Xash3D
 decal path in `cl_dll/ev_hldm.cpp` and `engine/client/cl_tent.c`.
+
+
+## Persistence, masked materials, and submodel changes
+
+Studio decals now join the renderer's existing `decallist_t` save list. A record stores the entity, decal name (or generated-blood marker), impact position, surface normal, radius, and compact decal metadata. On load or demo decal restart, the renderer queues a fresh projection against the restored model. Barycentric fragments are rebuilt rather than serialized as raw vertex indices.
+
+Masked studio meshes use the selected skin texture's original command UVs. On OpenGL 1.3+ multitexture hardware, decal alpha is multiplied by the base skin texture alpha, so cutout pixels do not receive decal marks. Single-stage / older contexts suppress decals on masked meshes rather than allowing marks to bleed through their transparent regions.
+
+When a bodygroup or selected studio submodel changes, the renderer compares the stored fragment's bodypart/submodel selection and reprojects the original impact ray against the new submodel. This prevents a mark from remaining attached to a no-longer-selected mesh.

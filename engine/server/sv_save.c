@@ -1090,9 +1090,17 @@ static void RestoreDecal( SAVERESTOREDATA *pSaveData, decallist_t *entry, qboole
 	if( SV_RestoreCustomDecal( entry, pEdict, adjacent ))
 		return; // decal was sucessfully restored at the game-side
 
-	// studio decals are handled at game-side
+	// Rebuild renderer-owned studio decals from the saved impact data.
 	if( FBitSet( flags, FDECAL_STUDIO ))
+	{
+		if( SV_IsValidEdict( pEdict ) && ref.dllFuncs.R_RestoreStudioDecal )
+		{
+			int studioTexture = entry->studio_state.skin == 2 ?
+				0 : pfnDecalIndex( entry->name );
+			ref.dllFuncs.R_RestoreStudioDecal( entry, studioTexture );
+		}
 		return;
+	}
 
 	if( SV_IsValidEdict( pEdict ))
 		modelIndex = pEdict->v.modelindex;
