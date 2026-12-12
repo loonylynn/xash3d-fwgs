@@ -3785,7 +3785,7 @@ static void R_DrawWorldTopView( mnode_t *node, uint clipflags )
 R_RenderWorldShadowMap
 
 Build near and far camera-frustum-slice depth maps in an atlas, then apply
-them in one multiplicative overlay pass to visible world receivers.
+them to visible world and opaque entity receivers.
 
 This is an independent Xash implementation. Its depth-pass/PCF architecture
 was informed by ioquake3 Renderer2's GPL-2.0-or-later sun-shadow implementation.
@@ -3896,8 +3896,8 @@ static void R_BuildDirectionalShadowCascade(
 R_RenderWorldShadowMap
 
 Render near and far directional cascades into one atlas, then apply them
-in one multiplicative receiver pass. Only eligible Studio and Alias entities
-cast; brush entities and static BSP surfaces remain non-casters.
+to visible world and opaque entity receivers. Brush, Studio and Alias entities
+can cast; static BSP world geometry remains a non-caster.
 ================
 */
 void R_RenderWorldShadowMap( void )
@@ -4002,6 +4002,18 @@ void R_RenderWorldShadowMap( void )
 
 	GL_EndShadowMap();
 
+	// Caster rendering uses light-space matrices. Restore the active camera
+	// before writing model receiver depth or sampling the resulting maps.
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( RI.projectionMatrix );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( RI.worldviewMatrix );
+	tr.modelviewIdentity = true;
+
+	// Keep model receivers in the camera depth buffer so the world overlay
+	// cannot darken surfaces hidden behind visible brush/studio/alias entities.
+	R_DrawEntityShadowReceivers( false );
+
 	float nearShadowMatrix[16], farShadowMatrix[16];
 	Matrix4x4_ToArrayFloatGL( nearViewProjection, nearShadowMatrix );
 	Matrix4x4_ToArrayFloatGL( farViewProjection, farShadowMatrix );
@@ -4053,6 +4065,9 @@ void R_RenderWorldShadowMap( void )
 			pglEnd();
 		}
 	}
+
+	// Reuse the animated model depth paths with a grayscale shadow-only output.
+	R_DrawEntityShadowReceivers( true );
 
 	GL2_SetShadowMapEffect( false, 0, NULL, NULL, NULL, NULL, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, size );
 	pglBlendFunc( oldBlendSrc, oldBlendDst );
