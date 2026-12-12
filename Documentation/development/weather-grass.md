@@ -27,6 +27,22 @@ upstream attribution in their source notices.
 The map entity message bridge in the Half-Life SDK is new integration code;
 it transfers map settings to the renderer's `r_weather_*` controls.
 
+## 3D skybox camera
+
+The SDK provides an `env_sky` point entity. Its renderer pass uses the
+camera origin, angles, optional field of view, and scale to draw a remote BSP
+view behind the normal player view. The SDK unions the player and camera PVS
+so entities in the remote sky area can be transmitted to the client. Use one
+active camera per map.
+
+- `fov`: optional horizontal field of view; 0 keeps the player's view FOV.
+- `scale`: skybox scale; defaults to 16.
+- `angles`: camera angle offset.
+- Spawnflag 1: start off. A target can turn the camera on or off.
+
+Renderer control: `r_allow_3dsky 1` enables the feature; set it to 0 to
+fall back to the ordinary 2D skybox.
+
 ## Weather
 
 The renderer maintains camera-relative rain and snow particles. New particles
@@ -108,8 +124,8 @@ non-sky, non-warp, non-transparent, lightmapped world surfaces are considered.
 
 ## Current scope and limitations
 
-- Rain/snow and grass run only in normal world views, not cubemap captures,
-  overview renders or client-only views.
+- Rain/snow and grass are rendered in normal world and `env_sky` views; they
+  are not drawn in cubemap captures, overview renders or client-only views.
 - The current grass implementation uses crossed billboards and simple sampled
   surface lighting; it does not import PrimeXT's material system, GLSL shader
   collection or VBO framework.

@@ -69,6 +69,7 @@ CVAR_DEFINE_AUTO( r_sunshafts, "1", FCVAR_GLCONFIG, "enable depth-masked screen-
 CVAR_DEFINE_AUTO( r_sunshafts_strength, "0.35", FCVAR_GLCONFIG, "blend strength of the soft-light sunshaft composite (0 to 1)" );
 CVAR_DEFINE_AUTO( r_sunshafts_resolution, "192", FCVAR_GLCONFIG, "vertical pixel resolution of the sunshaft mask and Gaussian blur targets" );
 
+CVAR_DEFINE_AUTO( r_allow_3dsky, "1", FCVAR_GLCONFIG, "enable env_sky 3D skybox rendering" );
 CVAR_DEFINE_AUTO( r_weather, "0", FCVAR_GLCONFIG, "weather mode (0 off, 1 rain, 2 snow)" );
 CVAR_DEFINE_AUTO( r_weather_density, "800", FCVAR_GLCONFIG, "weather particle emission rate per second" );
 CVAR_DEFINE_AUTO( r_weather_distance, "1000", FCVAR_GLCONFIG, "horizontal weather simulation radius in world units" );
@@ -1345,6 +1346,7 @@ static void GL_InitCommands( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_sunshafts );
 	gEngfuncs.Cvar_RegisterVariable( &r_sunshafts_strength );
 	gEngfuncs.Cvar_RegisterVariable( &r_sunshafts_resolution );
+	gEngfuncs.Cvar_RegisterVariable( &r_allow_3dsky );
 	gEngfuncs.Cvar_RegisterVariable( &r_weather );
 	gEngfuncs.Cvar_RegisterVariable( &r_weather_density );
 	gEngfuncs.Cvar_RegisterVariable( &r_weather_distance );

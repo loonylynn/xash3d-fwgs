@@ -1580,7 +1580,7 @@ static void R_DrawTextureChains( void )
 	if( FBitSet( tr.world->flags, FWORLD_SKYSPHERE ) && !FBitSet( tr.world->flags, FWORLD_CUSTOM_SKYBOX ))
 	{
 		pglEnable( GL_TEXTURE_2D );
-		if( skychain )
+		if( skychain && !tr.ignore_2d_skybox )
 			R_DrawClouds();
 		skychain = NULL;
 	}
@@ -4116,7 +4116,7 @@ void R_DrawWorld( void )
 		R_RenderWorldShadowMap();
 		R_DrawTriangleOutlines();
 
-		if( skychain )
+		if( skychain && !tr.ignore_2d_skybox )
 			R_DrawSkyBox();
 	}
 

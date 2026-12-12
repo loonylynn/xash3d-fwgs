@@ -257,6 +257,8 @@ typedef struct
 	draw_list_t	draw_stack[MAX_DRAW_STACK];
 	int		draw_stack_pos;
 	draw_list_t	*draw_list;
+	cl_entity_t	*sky_camera;		// active env_sky camera collected this frame
+	qboolean		ignore_2d_skybox;	// main view is composited over the 3D sky pass
 
 	msurface_t	*draw_decals[MAX_DECAL_SURFS];
 	int		num_draw_decals;
@@ -938,6 +940,7 @@ extern convar_t r_sunshafts;
 extern convar_t r_sunshafts_strength;
 extern convar_t r_sunshafts_resolution;
 
+extern convar_t r_allow_3dsky;
 extern convar_t r_weather;
 extern convar_t r_weather_density;
 extern convar_t r_weather_distance;
