@@ -1284,6 +1284,9 @@ static void GL_InitCommands( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_specular_strength );
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_specular_power );
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_specular_dlights );
+	gEngfuncs.Cvar_RegisterVariable( &r_studio_decals );
+	gEngfuncs.Cvar_RegisterVariable( &r_studio_decals_limit );
+	gEngfuncs.Cvar_RegisterVariable( &r_studio_decals_per_entity );
 	gEngfuncs.Cvar_RegisterVariable( &r_viewmodel_heat );
 	gEngfuncs.Cvar_RegisterVariable( &r_viewmodel_heat_range );
 	gEngfuncs.Cvar_RegisterVariable( &r_viewmodel_heat_radius );
