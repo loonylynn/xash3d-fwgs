@@ -270,6 +270,9 @@
 "#endif\n"
 "\n"
 
+"void main()\n"
+"{\n"
+
 "#if FEAT_SUN_SHAFTS\n"
 "    /* Stage 0: PrimeXT genshafts_fp.glsl (depth-linearized sky/luminance mask). */\n"
 "    if (uSunStage < 0.5)\n"
