@@ -178,7 +178,7 @@ static void Weather_Update( void )
 	float density, height, speed;
 	int desired;
 
-	if( mode < 1 || mode > 2 || !RI.rvp.vieworigin )
+	if( mode < 1 || mode > 2 )
 	{
 		if( weather_mode != 0 )
 			R_WeatherReset();
