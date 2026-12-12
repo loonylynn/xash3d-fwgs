@@ -2634,6 +2634,7 @@ void GL_ApplySunShafts( void )
 	const gl_rendertarget_t *blurTarget = &tr.targets.sunshafts_blur;
 	vec3_t lightDirection, sunDirection;
 	vec3_t viewForward, viewRight, viewUp;
+	/* Xash shares the sunlight direction with PSSM; use a restrained warm daylight tint. */
 	const float sunColor[3] = { 1.0f, 0.94f, 0.82f };
 	float sunOrigin[3];
 	float farClip, fovX, fovY, sunDepth;
