@@ -83,6 +83,7 @@ typedef struct
 	GLint uShadowMatrix;
 	GLint uShadowMatrixFar;
 	GLint uShadowOrigin;
+	GLint uShadowViewForward;
 	GLint uShadowSplitDistance;
 	GLint uShadowBlendDistance;
 	GLint uShadowStrength;
@@ -133,6 +134,7 @@ static struct
 	GLfloat shadow_map_matrix[16];
 	GLfloat shadow_map_matrix_far[16];
 	GLfloat shadow_map_origin[3];
+	GLfloat shadow_map_view_forward[3];
 	GLfloat shadow_map_split_distance;
 	GLfloat shadow_map_blend_distance;
 	GLfloat shadow_map_strength;
@@ -427,6 +429,7 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	prog->uShadowMatrix = pglGetUniformLocationARB( glprog, "uShadowMatrix" );
 	prog->uShadowMatrixFar = pglGetUniformLocationARB( glprog, "uShadowMatrixFar" );
 	prog->uShadowOrigin = pglGetUniformLocationARB( glprog, "uShadowOrigin" );
+	prog->uShadowViewForward = pglGetUniformLocationARB( glprog, "uShadowViewForward" );
 	prog->uShadowSplitDistance = pglGetUniformLocationARB( glprog, "uShadowSplitDistance" );
 	prog->uShadowBlendDistance = pglGetUniformLocationARB( glprog, "uShadowBlendDistance" );
 	prog->uShadowStrength = pglGetUniformLocationARB( glprog, "uShadowStrength" );
@@ -546,6 +549,8 @@ static gl2wrap_prog_t *GL2_SetProg( const GLuint flags )
 				pglUniformMatrix4fvARB( prog->uShadowMatrixFar, 1, false, gl2wrap.shadow_map_matrix_far );
 			if( prog->uShadowOrigin >= 0 )
 				pglUniform3fvARB( prog->uShadowOrigin, 1, gl2wrap.shadow_map_origin );
+			if( prog->uShadowViewForward >= 0 )
+				pglUniform3fvARB( prog->uShadowViewForward, 1, gl2wrap.shadow_map_view_forward );
 			if( prog->uShadowSplitDistance >= 0 )
 				pglUniform1fARB( prog->uShadowSplitDistance, gl2wrap.shadow_map_split_distance );
 			if( prog->uShadowBlendDistance >= 0 )
@@ -1208,9 +1213,10 @@ GL2_SetShadowMapEffect
 
 Temporarily enable two-cascade depth-map sampling for world receivers.
 Both matrices are in OpenGL column-major order; the atlas stores two square tiles.
+Cascade selection uses positive camera-forward depth, matching PrimeXT's PSSM split convention.
 ================
 */
-qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float nearMatrix[16], const float farMatrix[16], const float viewOrigin[3], float splitDistance, float blendDistance, float strength, float bias, float filterRadius, int atlasSize )
+qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float nearMatrix[16], const float farMatrix[16], const float viewOrigin[3], const float viewForward[3], float splitDistance, float blendDistance, float strength, float bias, float filterRadius, int atlasSize )
 {
 	if( !gl2wrap_init )
 		return false;
@@ -1219,7 +1225,7 @@ qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float n
 
 	if( enabled )
 	{
-		if( !texture || !nearMatrix || !farMatrix || !viewOrigin || glConfig.max_teximage_units < 3 ||
+		if( !texture || !nearMatrix || !farMatrix || !viewOrigin || !viewForward || glConfig.max_teximage_units < 3 ||
 			!GL2_GetProg( BIT( GL2_ATTR_POS ) | BIT( GL2_FLAG_SHADOW_MAP )))
 			return false;
 
@@ -1227,6 +1233,7 @@ qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float n
 		memcpy( gl2wrap.shadow_map_matrix, nearMatrix, sizeof( gl2wrap.shadow_map_matrix ));
 		memcpy( gl2wrap.shadow_map_matrix_far, farMatrix, sizeof( gl2wrap.shadow_map_matrix_far ));
 		memcpy( gl2wrap.shadow_map_origin, viewOrigin, sizeof( gl2wrap.shadow_map_origin ));
+		memcpy( gl2wrap.shadow_map_view_forward, viewForward, sizeof( gl2wrap.shadow_map_view_forward ));
 		gl2wrap.shadow_map_split_distance = bound( 0.0f, splitDistance, 8192.0f );
 		gl2wrap.shadow_map_blend_distance = bound( 0.0f, blendDistance, 8192.0f );
 		gl2wrap.shadow_map_strength = bound( 0.0f, strength, 1.0f );

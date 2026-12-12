@@ -28,7 +28,8 @@ CVAR_DEFINE_AUTO( gl_litwater_force, "0", FCVAR_GLCONFIG, "force enable lightmap
 CVAR_DEFINE_AUTO( r_lighting_ambient, "0.3", FCVAR_GLCONFIG, "map ambient lighting scale" );
 CVAR_DEFINE_AUTO( r_shadowmap, "0", FCVAR_GLCONFIG, "enable experimental cascaded directional shadows for entity casters" );
 CVAR_DEFINE_AUTO( r_shadowmap_size, "2048", FCVAR_GLCONFIG, "directional shadow-map atlas width; two square cascades, 512 to 4096" );
-CVAR_DEFINE_AUTO( r_shadowmap_distance, "1536", FCVAR_GLCONFIG, "directional shadow-map radius around the view (world units)" );
+CVAR_DEFINE_AUTO( r_shadowmap_distance, "1536", FCVAR_GLCONFIG, "maximum camera-view distance covered by directional shadows (world units)" );
+CVAR_DEFINE_AUTO( r_shadowmap_split_weight, "0.9", FCVAR_GLCONFIG, "directional cascade split distribution (0=uniform, 1=logarithmic)" );
 CVAR_DEFINE_AUTO( r_shadowmap_strength, "0.55", FCVAR_GLCONFIG, "shadow darkness (0 to 1)" );
 CVAR_DEFINE_AUTO( r_shadowmap_bias, "0.0012", FCVAR_GLCONFIG, "shadow depth comparison bias" );
 CVAR_DEFINE_AUTO( r_shadowmap_softness, "1.5", FCVAR_GLCONFIG, "shadow filter radius multiplier (1 = original 5x5 PCF radius)" );
@@ -1299,6 +1300,7 @@ static void GL_InitCommands( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap );
 	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_size );
 	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_distance );
+	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_split_weight );
 	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_strength );
 	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_bias );
 	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_softness );

@@ -186,7 +186,7 @@ Use the light-space volume rather than the camera draw list so off-screen
 entities can still cast into the visible shadow region.
 ==========================
 */
-void R_DrawEntityShadowCasters( const matrix4x4 lightView, const matrix4x4 lightProjection, const vec3_t lightEye, float radius )
+void R_DrawEntityShadowCasters( const matrix4x4 lightView, const matrix4x4 lightProjection, const vec3_t lightEye, float halfExtent, float depthRadius )
 {
 	if( !tr.entities && !tr.draw_list )
 		return;
@@ -226,7 +226,7 @@ void R_DrawEntityShadowCasters( const matrix4x4 lightView, const matrix4x4 light
 	RI.viewplanedist = DotProduct( lightEye, lightDir );
 	// GL_FrustumInitOrtho follows Quake's inverted ortho convention: its
 	// vertical and depth limits are ordered opposite to CreateOrtho above.
-	GL_FrustumInitOrtho( &RI.frustum, -radius, radius, -radius, radius, radius * 2.0f, 0.1f );
+	GL_FrustumInitOrtho( &RI.frustum, -halfExtent, halfExtent, -halfExtent, halfExtent, depthRadius * 2.0f, 0.1f );
 
 	pglMatrixMode( GL_PROJECTION );
 	GL_LoadMatrix( lightProjection );

@@ -3784,53 +3784,110 @@ static void R_DrawWorldTopView( mnode_t *node, uint clipflags )
 ================
 R_RenderWorldShadowMap
 
-Build near and far camera-centered directional depth maps in an atlas,
-then apply them in one multiplicative overlay pass to visible world receivers.
+Build near and far camera-frustum-slice depth maps in an atlas, then apply
+them in one multiplicative overlay pass to visible world receivers.
 
 This is an independent Xash implementation. Its depth-pass/PCF architecture
-was informed by ioquake3 Renderer2's GPL-2.0-or-later sun-shadow implementation;
-no ioquake3 source code is copied here.
+was informed by ioquake3 Renderer2's GPL-2.0-or-later sun-shadow implementation.
+Its PSSM split distribution and frustum-slice fitting are adapted from PrimeXT's
+GPL-3.0-or-later directional-shadow implementation by Uncle Mike.
 ================
 */
+/*
+PrimeXT PSSM reference: client/render/gl_rmain.cpp and gl_shadows.cpp
+(C) Uncle Mike, GPL-3.0-or-later. The logarithmic/uniform split distribution
+and frustum-slice fitting are adapted to Xash's two-tile atlas; this is not a
+verbatim copy. Xash's texel snapping and overlapping cascade blend are retained.
+*/
 static void R_BuildDirectionalShadowCascade(
-	float radius, float depthRadius, int tileSize,
-	const vec3_t viewOrigin, const vec3_t lightDir,
-	const vec3_t right, const vec3_t up,
+	float splitNear, float splitFar, float minimumHalfExtent, float depthRadius, int tileSize,
+	const vec3_t viewOrigin, const vec3_t viewForward,
+	const vec3_t viewRight, const vec3_t viewUp,
+	float fovX, float fovY,
+	const vec3_t lightDir, const vec3_t lightRight, const vec3_t lightUp,
 	matrix4x4 lightView, matrix4x4 lightProjection,
-	matrix4x4 lightViewProjection, vec3_t eye )
+	matrix4x4 lightViewProjection, vec3_t eye, float *outHalfExtent )
 {
-	vec3_t center;
-	VectorCopy( viewOrigin, center );
+	vec3_t lightBounds[2];
+	vec3_t frustumCorners[8];
+	const float tanHalfFovX = tanf( fovX * 0.008726646259971648f );
+	const float tanHalfFovY = tanf( fovY * 0.008726646259971648f );
+	const float splitDistances[2] = { splitNear, splitFar };
+	int corner = 0;
 
-	// Stabilize each cascade independently at its own texel density.
-	const float texelWorldSize = ( radius * 2.0f ) / (float)tileSize;
-	const float lightX = DotProduct( center, right );
-	const float lightY = DotProduct( center, up );
-	const float snappedX = floorf( lightX / texelWorldSize + 0.5f ) * texelWorldSize;
-	const float snappedY = floorf( lightY / texelWorldSize + 0.5f ) * texelWorldSize;
-	for( int i = 0; i < 3; i++ )
+	ClearBounds( lightBounds[0], lightBounds[1] );
+
+	// Compute the eight corners of this camera-frustum slice.
+	for( int plane = 0; plane < 2; ++plane )
 	{
-		center[i] += right[i] * ( snappedX - lightX );
-		center[i] += up[i] * ( snappedY - lightY );
+		const float distance = splitDistances[plane];
+		const float halfWidth = distance * tanHalfFovX;
+		const float halfHeight = distance * tanHalfFovY;
+
+		for( int y = -1; y <= 1; y += 2 )
+		{
+			for( int x = -1; x <= 1; x += 2 )
+			{
+				vec3_t center, horizontal;
+				VectorMA( viewOrigin, distance, viewForward, center );
+				VectorMA( center, (float)x * halfWidth, viewRight, horizontal );
+				VectorMA( horizontal, (float)y * halfHeight, viewUp, frustumCorners[corner] );
+				corner++;
+			}
+		}
 	}
 
-	VectorMA( center, -depthRadius, lightDir, eye );
-	Matrix4x4_LoadIdentity( lightView );
-	for( int i = 0; i < 3; i++ )
+	// Fit a square orthographic projection around the slice in light space.
+	for( int i = 0; i < 8; ++i )
 	{
-		lightView[0][i] = right[i];
-		lightView[1][i] = up[i];
+		vec3_t point;
+		point[0] = DotProduct( frustumCorners[i], lightRight );
+		point[1] = DotProduct( frustumCorners[i], lightUp );
+		point[2] = DotProduct( frustumCorners[i], lightDir );
+		AddPointToBounds( point, lightBounds[0], lightBounds[1] );
+	}
+
+	float centerX = ( lightBounds[0][0] + lightBounds[1][0] ) * 0.5f;
+	float centerY = ( lightBounds[0][1] + lightBounds[1][1] ) * 0.5f;
+	const float centerZ = ( lightBounds[0][2] + lightBounds[1][2] ) * 0.5f;
+	float halfExtent = Q_max(
+		lightBounds[1][0] - lightBounds[0][0],
+		lightBounds[1][1] - lightBounds[0][1] ) * 0.5f;
+	halfExtent = Q_max( 32.0f, halfExtent + Q_max( 8.0f, halfExtent * 0.02f ));
+
+	// Preserve the previous caster margin until caster-bound crop fitting is
+	// implemented. Receivers can be lit by entities outside their camera slice.
+	halfExtent = Q_max( halfExtent, minimumHalfExtent );
+
+	// Keep the projection stable while the camera moves between shadow texels.
+	const float texelWorldSize = ( halfExtent * 2.0f ) / (float)tileSize;
+	centerX = floorf( centerX / texelWorldSize + 0.5f ) * texelWorldSize;
+	centerY = floorf( centerY / texelWorldSize + 0.5f ) * texelWorldSize;
+
+	vec3_t lightCenter;
+	for( int i = 0; i < 3; ++i )
+		lightCenter[i] = lightRight[i] * centerX + lightUp[i] * centerY + lightDir[i] * centerZ;
+
+	VectorMA( lightCenter, -depthRadius, lightDir, eye );
+	Matrix4x4_LoadIdentity( lightView );
+	for( int i = 0; i < 3; ++i )
+	{
+		lightView[0][i] = lightRight[i];
+		lightView[1][i] = lightUp[i];
 		lightView[2][i] = -lightDir[i];
 	}
-	lightView[0][3] = -DotProduct( right, eye );
-	lightView[1][3] = -DotProduct( up, eye );
+	lightView[0][3] = -DotProduct( lightRight, eye );
+	lightView[1][3] = -DotProduct( lightUp, eye );
 	lightView[2][3] = DotProduct( lightDir, eye );
 
 	Matrix4x4_CreateOrtho(
 		lightProjection,
-		-radius, radius, -radius, radius,
+		-halfExtent, halfExtent, -halfExtent, halfExtent,
 		0.1f, depthRadius * 2.0f );
 	Matrix4x4_Concat( lightViewProjection, lightProjection, lightView );
+
+	if( outHalfExtent )
+		*outHalfExtent = halfExtent;
 }
 
 
@@ -3853,20 +3910,30 @@ void R_RenderWorldShadowMap( void )
 		!FBitSet( RI.rvp.flags, RF_DRAW_WORLD ) ||
 		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_DRAW_OVERVIEW | RF_ONLY_CLIENTDRAW ) )
 		return;
-	if( !GL2_SetShadowMapEffect( false, 0, NULL, NULL, NULL, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0 ))
+	if( !GL2_SetShadowMapEffect( false, 0, NULL, NULL, NULL, NULL, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0 ))
 		return;
 
-	// r_shadowmap_size is the full atlas width. Each half-width tile is square.
+	// The atlas remains two square tiles: high-resolution near, broad far.
 	const int size = bound( 512, Q_rint( r_shadowmap_size.value ), 4096 );
 	const int tileSize = size / 2;
-	const float radius = bound( 256.0f, r_shadowmap_distance.value, 8192.0f );
-	const float nearRadius = Q_max( 128.0f, radius * ( 1.0f / 3.0f ));
-	const float cascadeSplit = nearRadius * 0.75f;
-	const float cascadeBlend = nearRadius * 0.15f;
+	const float farDistance = bound( 256.0f, r_shadowmap_distance.value, 8192.0f );
+	const float nearDistance = 4.0f;
 	const int firstSurface = WORLDMODEL->firstmodelsurface;
 	const int endSurface = firstSurface + WORLDMODEL->nummodelsurfaces;
 	if( firstSurface < 0 || endSurface <= firstSurface || endSurface > WORLDMODEL->numsurfaces )
 		return;
+
+	vec3_t viewForward, viewRight, viewUp;
+	AngleVectors( RI.rvp.viewangles, viewForward, viewRight, viewUp );
+	if( VectorNormalizeLength( viewForward ) <= 0.0001f ||
+		VectorNormalizeLength( viewRight ) <= 0.0001f ||
+		VectorNormalizeLength( viewUp ) <= 0.0001f )
+		return;
+
+	float fovX = RI.rvp.fov_x;
+	float fovY = RI.rvp.fov_y;
+	if( fovX <= 1.0f || fovX >= 179.0f ) fovX = 90.0f;
+	if( fovY <= 1.0f || fovY >= 179.0f ) fovY = 60.0f;
 
 	vec3_t lightDir = {
 		r_shadowmap_sun_x.value,
@@ -3879,40 +3946,59 @@ void R_RenderWorldShadowMap( void )
 	if( fabsf( lightDir[2] ) > 0.98f )
 		VectorSet( referenceUp, 0.0f, 1.0f, 0.0f );
 
-	vec3_t right, up;
-	CrossProduct( lightDir, referenceUp, right );
-	if( VectorNormalizeLength( right ) <= 0.0001f )
+	vec3_t lightRight, lightUp;
+	CrossProduct( lightDir, referenceUp, lightRight );
+	if( VectorNormalizeLength( lightRight ) <= 0.0001f )
 		return;
-	CrossProduct( right, lightDir, up );
-	VectorNormalize( up );
+	CrossProduct( lightRight, lightDir, lightUp );
+	VectorNormalize( lightUp );
+
+	// PrimeXT-style PSSM distribution: blend logarithmic and uniform splits.
+	const float splitWeight = bound( 0.0f, r_shadowmap_split_weight.value, 1.0f );
+	const float ratio = farDistance / nearDistance;
+	float cascadeSplit =
+		splitWeight * ( nearDistance * sqrtf( ratio )) +
+		( 1.0f - splitWeight ) * ( nearDistance + ( farDistance - nearDistance ) * 0.5f );
+	cascadeSplit = bound( nearDistance + 16.0f, cascadeSplit, farDistance - 16.0f );
+	const float cascadeBlend = bound( 8.0f, cascadeSplit * 0.10f, ( farDistance - nearDistance ) * 0.20f );
+
+	// Overlap the fitted frustum slices through the blend band so neither
+	// projection runs out of coverage while the receiver shader transitions.
+	const float nearCascadeFar = Q_min( farDistance, cascadeSplit + cascadeBlend );
+	const float farCascadeNear = Q_max( nearDistance, cascadeSplit - cascadeBlend );
+	const float depthRadius = farDistance;
+	const float nearMinimumHalfExtent = Q_max( 128.0f, farDistance * ( 1.0f / 3.0f ));
+	const float farMinimumHalfExtent = farDistance;
 
 	vec3_t shadowOrigin = Vec3( RI.rvp.vieworigin );
 	vec3_t nearEye, farEye;
+	float nearHalfExtent = 0.0f, farHalfExtent = 0.0f;
 	matrix4x4 nearView, nearProjection, nearViewProjection;
 	matrix4x4 farView, farProjection, farViewProjection;
 	R_BuildDirectionalShadowCascade(
-		nearRadius, radius, tileSize, shadowOrigin, lightDir, right, up,
-		nearView, nearProjection, nearViewProjection, nearEye );
+		nearDistance, nearCascadeFar, nearMinimumHalfExtent, depthRadius, tileSize,
+		shadowOrigin, viewForward, viewRight, viewUp, fovX, fovY,
+		lightDir, lightRight, lightUp,
+		nearView, nearProjection, nearViewProjection, nearEye, &nearHalfExtent );
 	R_BuildDirectionalShadowCascade(
-		radius, radius, tileSize, shadowOrigin, lightDir, right, up,
-		farView, farProjection, farViewProjection, farEye );
+		farCascadeNear, farDistance, farMinimumHalfExtent, depthRadius, tileSize,
+		shadowOrigin, viewForward, viewRight, viewUp, fovX, fovY,
+		lightDir, lightRight, lightUp,
+		farView, farProjection, farViewProjection, farEye, &farHalfExtent );
 
 	if( !GL_BeginShadowMap( size ))
 		return;
 
-	// Tile 0: high-resolution near cascade.
-	// Use the far light-depth range to retain upstream casters whose shadows
-	// can reach receivers in the near cascade; the near projection still clips
-	// their light-space X/Y footprint to the high-resolution tile.
-	R_DrawEntityShadowCasters( nearView, nearProjection, nearEye, radius );
+	// Tile 0: near frustum slice, fitted to its light-space footprint.
+	R_DrawEntityShadowCasters( nearView, nearProjection, nearEye, nearHalfExtent, depthRadius );
 
-	// Tile 1: broad-coverage far cascade.
+	// Tile 1: far frustum slice.
 	if( !GL_SetShadowMapCascade( 1, size ))
 	{
 		GL_EndShadowMap();
 		return;
 	}
-	R_DrawEntityShadowCasters( farView, farProjection, farEye, radius );
+	R_DrawEntityShadowCasters( farView, farProjection, farEye, farHalfExtent, depthRadius );
 
 	GL_EndShadowMap();
 
@@ -3920,8 +4006,9 @@ void R_RenderWorldShadowMap( void )
 	Matrix4x4_ToArrayFloatGL( nearViewProjection, nearShadowMatrix );
 	Matrix4x4_ToArrayFloatGL( farViewProjection, farShadowMatrix );
 	if( !GL2_SetShadowMapEffect(
-		true, GL_GetShadowMapTexture(), nearShadowMatrix, farShadowMatrix, shadowOrigin,
-		cascadeSplit, cascadeBlend, r_shadowmap_strength.value, r_shadowmap_bias.value,
+		true, GL_GetShadowMapTexture(), nearShadowMatrix, farShadowMatrix,
+		shadowOrigin, viewForward, cascadeSplit, cascadeBlend,
+		r_shadowmap_strength.value, r_shadowmap_bias.value,
 		r_shadowmap_softness.value, size ))
 		return;
 
@@ -3967,7 +4054,7 @@ void R_RenderWorldShadowMap( void )
 		}
 	}
 
-	GL2_SetShadowMapEffect( false, 0, NULL, NULL, NULL, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, size );
+	GL2_SetShadowMapEffect( false, 0, NULL, NULL, NULL, NULL, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, size );
 	pglBlendFunc( oldBlendSrc, oldBlendDst );
 	if( oldBlend ) pglEnable( GL_BLEND ); else pglDisable( GL_BLEND );
 	if( oldAlphaTest ) pglEnable( GL_ALPHA_TEST ); else pglDisable( GL_ALPHA_TEST );
