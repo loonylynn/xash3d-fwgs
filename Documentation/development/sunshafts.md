@@ -57,6 +57,11 @@ The sun position is projected from `r_shadowmap_sun_x/y/z`. Those cvars
 describe the light's travel direction, so the sunshafts source is the opposite
 direction. The effect does not depend on `r_shadowmap` being enabled.
 
+The current Xash3D renderer interface provides that shared direction but does
+not expose a PrimeXT-equivalent directional sun diffuse colour to this pass.
+The port therefore starts with a restrained warm daylight tint; the strength
+control adjusts the contribution of the completed effect.
+
 `r_sunshafts_resolution` controls the reduced-resolution mask height; its
 width preserves the screen aspect ratio. Lower values reduce GPU cost and
 soften the mask. The effect requires framebuffer objects, framebuffer blits,
