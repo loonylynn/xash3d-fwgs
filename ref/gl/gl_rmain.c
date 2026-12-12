@@ -1218,6 +1218,7 @@ void R_RenderScene( void )
 
 	R_CheckGLFog();
 	R_DrawWorld();
+	R_GrassDraw();
 
 	gEngfuncs.CL_ExtraUpdate ();	// don't let sound get messed up if going slow
 
