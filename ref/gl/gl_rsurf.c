@@ -3784,12 +3784,13 @@ static void R_DrawWorldTopView( mnode_t *node, uint clipflags )
 ================
 R_RenderWorldShadowMap
 
-Build near and far camera-centered directional depth maps in an atlas,
-then apply them in one multiplicative overlay pass to visible world receivers.
+Build near and far camera-frustum-slice depth maps in an atlas, then apply
+them in one multiplicative overlay pass to visible world receivers.
 
 This is an independent Xash implementation. Its depth-pass/PCF architecture
-was informed by ioquake3 Renderer2's GPL-2.0-or-later sun-shadow implementation;
-no ioquake3 source code is copied here.
+was informed by ioquake3 Renderer2's GPL-2.0-or-later sun-shadow implementation.
+Its PSSM split distribution and frustum-slice fitting are adapted from PrimeXT's
+GPL-3.0-or-later directional-shadow implementation by Uncle Mike.
 ================
 */
 /*
