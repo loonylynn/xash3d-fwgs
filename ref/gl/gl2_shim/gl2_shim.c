@@ -1221,7 +1221,7 @@ qboolean GL2_SetBloomEffect( qboolean enabled, float threshold, float extract, f
 ================
 GL2_SetShadowMapEffect
 
-Temporarily enable two-cascade depth-map sampling for world receivers.
+Temporarily enable two-cascade depth-map sampling for world and model receivers.
 Both matrices are in OpenGL column-major order; the atlas stores two square tiles.
 Cascade selection uses positive camera-forward depth, matching PrimeXT's PSSM split convention.
 ================
