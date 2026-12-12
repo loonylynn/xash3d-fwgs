@@ -59,6 +59,7 @@ enum gl2wrap_flag_e
 	GL2_FLAG_FILM_GRAIN,                // 128
 	GL2_FLAG_BLOOM,                     // 256
 	GL2_FLAG_SHADOW_MAP,			// 512
+	GL2_FLAG_SUN_SHAFTS,			// 1024
 	GL2_FLAG_MAX
 };
 
@@ -90,6 +91,13 @@ typedef struct
 	GLint uShadowBias;
 	GLint uShadowTexelSize;
 	GLint uShadowFilterRadius;
+	GLint uSunAux;
+	GLint uSunStage;
+	GLint uSunOrigin;
+	GLint uSunDiffuse;
+	GLint uSunStrength;
+	GLint uSunFarClip;
+	GLint uSunBlurOffset;
 	GLint ufog;
 	GLint ufogparams;
 	GLint uMVP;
@@ -141,6 +149,18 @@ static struct
 	GLfloat shadow_map_bias;
 	GLfloat shadow_map_filter_radius;
 	GLfloat shadow_map_texel_size[2];
+	qboolean sun_shafts;
+	GLfloat sun_stage;
+	GLfloat sun_origin[3];
+	GLfloat sun_diffuse[3];
+	GLfloat sun_strength;
+	GLfloat sun_far_clip;
+	GLfloat sun_blur_offset[2];
+	GLuint sun_previous_binding_2d;
+	GLint sun_previous_texture;
+	GLint sun_previous_texture_index;
+	GLuint sun_previous_target;
+	qboolean sun_binding_saved;
 	GLuint shadow_map_previous_binding_2d;
 	GLint shadow_map_previous_texture;
 	GLint shadow_map_previous_texture_index;
@@ -206,6 +226,7 @@ static const char *gl2wrap_flag_name[GL2_FLAG_MAX] =
 	"FEAT_FILM_GRAIN",
 	"FEAT_BLOOM",
 	"FEAT_SHADOW_MAP",
+	"FEAT_SUN_SHAFTS",
 };
 
 static const char *gl2wrap_attr_name[GL2_ATTR_MAX] =
@@ -436,6 +457,13 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	prog->uShadowBias = pglGetUniformLocationARB( glprog, "uShadowBias" );
 	prog->uShadowTexelSize = pglGetUniformLocationARB( glprog, "uShadowTexelSize" );
 	prog->uShadowFilterRadius = pglGetUniformLocationARB( glprog, "uShadowFilterRadius" );
+	prog->uSunAux = pglGetUniformLocationARB( glprog, "uSunAux" );
+	prog->uSunStage = pglGetUniformLocationARB( glprog, "uSunStage" );
+	prog->uSunOrigin = pglGetUniformLocationARB( glprog, "uSunOrigin" );
+	prog->uSunDiffuse = pglGetUniformLocationARB( glprog, "uSunDiffuse" );
+	prog->uSunStrength = pglGetUniformLocationARB( glprog, "uSunStrength" );
+	prog->uSunFarClip = pglGetUniformLocationARB( glprog, "uSunFarClip" );
+	prog->uSunBlurOffset = pglGetUniformLocationARB( glprog, "uSunBlurOffset" );
 	prog->ufog   = pglGetUniformLocationARB( glprog, "uFog" );
 	prog->ufogparams = pglGetUniformLocationARB( glprog, "uFogParams" );
 	prog->uMVP   = pglGetUniformLocationARB( glprog, "uMVP" );
@@ -473,6 +501,8 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 		pglUniform1iARB( prog->utex1, 1 );
 	if( FBitSet( prog->flags, BIT( GL2_FLAG_SHADOW_MAP )) && prog->uShadowMap >= 0 )
 		pglUniform1iARB( prog->uShadowMap, 2 );
+	if( FBitSet( prog->flags, BIT( GL2_FLAG_SUN_SHAFTS )) && prog->uSunAux >= 0 )
+		pglUniform1iARB( prog->uSunAux, 1 );
 	if( gl2wrap.cur_prog )
 		pglUseProgramObjectARB( gl2wrap.cur_prog->glprog );
 	prog->glprog = glprog;
@@ -540,6 +570,21 @@ static gl2wrap_prog_t *GL2_SetProg( const GLuint flags )
 				pglUniform1fARB( prog->uBloomExtract, gl2wrap.bloom_extract );
 			if( prog->uBloomOffset >= 0 )
 				pglUniform2fARB( prog->uBloomOffset, gl2wrap.bloom_offset[0], gl2wrap.bloom_offset[1] );
+		}
+		if( FBitSet( prog->flags, BIT( GL2_FLAG_SUN_SHAFTS )))
+		{
+			if( prog->uSunStage >= 0 )
+				pglUniform1fARB( prog->uSunStage, gl2wrap.sun_stage );
+			if( prog->uSunOrigin >= 0 )
+				pglUniform3fvARB( prog->uSunOrigin, 1, gl2wrap.sun_origin );
+			if( prog->uSunDiffuse >= 0 )
+				pglUniform3fvARB( prog->uSunDiffuse, 1, gl2wrap.sun_diffuse );
+			if( prog->uSunStrength >= 0 )
+				pglUniform1fARB( prog->uSunStrength, gl2wrap.sun_strength );
+			if( prog->uSunFarClip >= 0 )
+				pglUniform1fARB( prog->uSunFarClip, gl2wrap.sun_far_clip );
+			if( prog->uSunBlurOffset >= 0 )
+				pglUniform2fvARB( prog->uSunBlurOffset, 1, gl2wrap.sun_blur_offset );
 		}
 		if( FBitSet( prog->flags, BIT( GL2_FLAG_SHADOW_MAP )))
 		{
@@ -1038,6 +1083,8 @@ static void GL2_FlushPrims( void )
 		SetBits( flags, BIT( GL2_FLAG_FOG ));
 	if( gl2wrap.shadow_map )
 		SetBits( flags, BIT( GL2_FLAG_SHADOW_MAP ));
+	if( gl2wrap.sun_shafts )
+		SetBits( flags, BIT( GL2_FLAG_SUN_SHAFTS ));
 
 	// disable all vertex attrib pointers
 	if( !gl2wrap_config.vao_mandatory )
@@ -1203,6 +1250,88 @@ qboolean GL2_SetBloomEffect( qboolean enabled, float threshold, float extract, f
 	gl2wrap.bloom_extract = bound( 0.0f, extract, 1.0f );
 	gl2wrap.bloom_offset[0] = offsetX;
 	gl2wrap.bloom_offset[1] = offsetY;
+	return true;
+}
+
+
+/*
+================
+GL2_SetSunShaftEffect
+
+Temporarily bind the scene depth texture on unit 1 and select the radial
+sunshaft shader for the next fullscreen quad.
+================
+*/
+/*
+================
+GL2_SetSunShaftEffect
+
+Select one of PrimeXT's mask, separable-blur or radial-draw stages. The
+auxiliary texture is bound on unit 1; unit 0 remains the GL2 shim's source
+texture. The previous unit-1 binding and renderer cache are restored when
+the final stage is disabled.
+================
+*/
+qboolean GL2_SetSunShaftEffect( qboolean enabled, GLuint auxiliaryTexture, int stage,
+	const float sunOrigin[3], const float sunColor[3], float strength, float farClip,
+	float blurOffsetX, float blurOffsetY )
+{
+	if( !gl2wrap_init )
+		return false;
+
+	GL2_FlushPrims();
+
+	if( enabled )
+	{
+		if( stage < 0 || stage > 3 || !sunOrigin || !sunColor ||
+			(( stage == 0 || stage == 3 ) && !auxiliaryTexture) ||
+			glConfig.max_teximage_units < 2 ||
+			!GL2_GetProg( BIT( GL2_ATTR_POS ) | BIT( GL2_ATTR_TEXCOORD0 ) | BIT( GL2_FLAG_SUN_SHAFTS )))
+			return false;
+
+		gl2wrap.sun_shafts = true;
+		gl2wrap.sun_stage = (GLfloat)stage;
+		memcpy( gl2wrap.sun_origin, sunOrigin, sizeof( gl2wrap.sun_origin ));
+		memcpy( gl2wrap.sun_diffuse, sunColor, sizeof( gl2wrap.sun_diffuse ));
+		gl2wrap.sun_strength = bound( 0.0f, strength, 1.0f );
+		gl2wrap.sun_far_clip = Q_max( 256.0f, farClip );
+		gl2wrap.sun_blur_offset[0] = blurOffsetX;
+		gl2wrap.sun_blur_offset[1] = blurOffsetY;
+
+		const int previousTMU = glState.activeTMU;
+		GL_SelectTexture( XASH_TEXTURE0 + 1 );
+		if( !gl2wrap.sun_binding_saved )
+		{
+			GLint previousBinding = 0;
+			pglGetIntegerv( GL_TEXTURE_BINDING_2D, &previousBinding );
+			gl2wrap.sun_previous_binding_2d = previousBinding;
+			gl2wrap.sun_previous_texture = glState.currentTextures[1];
+			gl2wrap.sun_previous_texture_index = glState.currentTexturesIndex[1];
+			gl2wrap.sun_previous_target = glState.currentTextureTargets[1];
+			gl2wrap.sun_binding_saved = true;
+		}
+		pglBindTexture( GL_TEXTURE_2D, auxiliaryTexture );
+		glState.currentTextures[1] = 0;
+		glState.currentTexturesIndex[1] = 0;
+		glState.currentTextureTargets[1] = GL_TEXTURE_2D;
+		GL_SelectTexture( XASH_TEXTURE0 + previousTMU );
+	}
+	else
+	{
+		gl2wrap.sun_shafts = false;
+		if( glConfig.max_teximage_units >= 2 && gl2wrap.sun_binding_saved )
+		{
+			const int previousTMU = glState.activeTMU;
+			GL_SelectTexture( XASH_TEXTURE0 + 1 );
+			pglBindTexture( GL_TEXTURE_2D, gl2wrap.sun_previous_binding_2d );
+			glState.currentTextures[1] = gl2wrap.sun_previous_texture;
+			glState.currentTexturesIndex[1] = gl2wrap.sun_previous_texture_index;
+			glState.currentTextureTargets[1] = gl2wrap.sun_previous_target;
+			gl2wrap.sun_binding_saved = false;
+			GL_SelectTexture( XASH_TEXTURE0 + previousTMU );
+		}
+	}
+
 	return true;
 }
 

@@ -746,6 +746,130 @@ static qboolean GL_EnsureBloomResources( int width, int height )
 	return true;
 }
 
+#if !XASH_GL_STATIC
+static void GL_FreeSunShaftResources( void )
+{
+	GL_FreeRenderTarget( &tr.targets.sunshafts_source );
+	GL_FreeRenderTarget( &tr.targets.sunshafts );
+	GL_FreeRenderTarget( &tr.targets.sunshafts_blur );
+
+	if( tr.targets.sunshafts_depth_fbo )
+		pglDeleteFramebuffers( 1, &tr.targets.sunshafts_depth_fbo );
+	if( tr.targets.sunshafts_depth )
+		pglDeleteTextures( 1, &tr.targets.sunshafts_depth );
+
+	tr.targets.sunshafts_depth_fbo = 0;
+	tr.targets.sunshafts_depth = 0;
+	tr.targets.sunshafts_depth_width = 0;
+	tr.targets.sunshafts_depth_height = 0;
+	tr.targets.sunshafts_failed = false;
+}
+
+
+static qboolean GL_EnsureSunShaftResources( int screenWidth, int screenHeight,
+	int depthWidth, int depthHeight, int shaftWidth, int shaftHeight )
+{
+	GLint oldFramebuffer = 0;
+
+	if( screenWidth < 1 || screenHeight < 1 || depthWidth < 1 || depthHeight < 1 ||
+		shaftWidth < 1 || shaftHeight < 1 )
+		return false;
+
+	if( !GL_Support( GL_FRAMEBUFFER_OBJECT_EXT ) ||
+		!GL_Support( GL_FRAMEBUFFER_BLIT_EXT ) ||
+		!GL_Support( GL_DEPTH_TEXTURE ) || glConfig.max_teximage_units < 2 )
+	{
+		if( !tr.targets.sunshafts_failed )
+			gEngfuncs.Con_Printf( S_WARN "Sunshafts require framebuffer blits, depth textures and two texture units; disabled\\n" );
+		tr.targets.sunshafts_failed = true;
+		return false;
+	}
+
+	if( tr.targets.sunshafts_failed )
+		return false;
+
+	if( tr.targets.sunshafts_source.fbo &&
+		tr.targets.sunshafts_source.width == screenWidth &&
+		tr.targets.sunshafts_source.height == screenHeight &&
+		tr.targets.sunshafts.fbo &&
+		tr.targets.sunshafts.width == shaftWidth &&
+		tr.targets.sunshafts.height == shaftHeight &&
+		tr.targets.sunshafts_blur.fbo &&
+		tr.targets.sunshafts_blur.width == shaftWidth &&
+		tr.targets.sunshafts_blur.height == shaftHeight &&
+		tr.targets.sunshafts_depth_fbo &&
+		tr.targets.sunshafts_depth &&
+		tr.targets.sunshafts_depth_width == depthWidth &&
+		tr.targets.sunshafts_depth_height == depthHeight )
+		return true;
+
+	GL_FreeSunShaftResources();
+
+	if( !GL_CreateRenderTarget( &tr.targets.sunshafts_source,
+		"*fbo_sunshafts_source", screenWidth, screenHeight, 0, RT_COLOR_TEXTURE ) ||
+		!GL_CreateRenderTarget( &tr.targets.sunshafts,
+		"*fbo_sunshafts_mask", shaftWidth, shaftHeight, 0, RT_COLOR_TEXTURE ) ||
+		!GL_CreateRenderTarget( &tr.targets.sunshafts_blur,
+		"*fbo_sunshafts_blur", shaftWidth, shaftHeight, 0, RT_COLOR_TEXTURE ) )
+	{
+		GL_FreeSunShaftResources();
+		tr.targets.sunshafts_failed = true;
+		gEngfuncs.Con_Printf( S_WARN "Sunshafts: couldn't create color targets; effect disabled until resize or toggle\\n" );
+		return false;
+	}
+
+	pglGetIntegerv( GL_FRAMEBUFFER_BINDING, &oldFramebuffer );
+	pglGenTextures( 1, &tr.targets.sunshafts_depth );
+	if( tr.targets.sunshafts_depth )
+	{
+		GL_SelectTexture( XASH_TEXTURE0 );
+		pglBindTexture( GL_TEXTURE_2D, tr.targets.sunshafts_depth );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+		pglTexImage2D( GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24,
+			depthWidth, depthHeight, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL );
+		pglBindTexture( GL_TEXTURE_2D, 0 );
+		glState.currentTextures[glState.activeTMU] = 0;
+	}
+
+	if( tr.targets.sunshafts_depth )
+	{
+		pglGenFramebuffers( 1, &tr.targets.sunshafts_depth_fbo );
+		if( tr.targets.sunshafts_depth_fbo )
+		{
+			pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.sunshafts_depth_fbo );
+			pglFramebufferTexture2D( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+				GL_TEXTURE_2D, tr.targets.sunshafts_depth, 0 );
+			pglDrawBuffer( GL_NONE );
+			pglReadBuffer( GL_NONE );
+
+			if( pglCheckFramebufferStatus( GL_FRAMEBUFFER ) != GL_FRAMEBUFFER_COMPLETE )
+			{
+				gEngfuncs.Con_Printf( S_WARN "Sunshafts: depth-copy framebuffer is incomplete; effect disabled\\n" );
+				pglDeleteFramebuffers( 1, &tr.targets.sunshafts_depth_fbo );
+				tr.targets.sunshafts_depth_fbo = 0;
+			}
+		}
+	}
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, oldFramebuffer );
+	GL_SelectTexture( XASH_TEXTURE0 );
+
+	if( !tr.targets.sunshafts_depth || !tr.targets.sunshafts_depth_fbo )
+	{
+		GL_FreeSunShaftResources();
+		tr.targets.sunshafts_failed = true;
+		return false;
+	}
+
+	tr.targets.sunshafts_depth_width = depthWidth;
+	tr.targets.sunshafts_depth_height = depthHeight;
+	return true;
+}
+#endif
+
 
 /*
 ================
@@ -757,6 +881,9 @@ deletes all render targets, rendering goes directly to the window afterwards
 void GL_FreeRenderTargets( void )
 {
 	GL_FreeBloomResources();
+#if !XASH_GL_STATIC
+	GL_FreeSunShaftResources();
+#endif
 	GL_FreeFilmGrainResources();
 	GL_FreeClassicDOFResources();
 	GL_FreeTemporalResources();
@@ -842,11 +969,18 @@ void GL_CheckRenderTargets( void )
 	qboolean dofWanted = r_classic_dof.value > 0.0001f;
 	qboolean grainWanted = r_film_grain.value > 0.0001f;
 	qboolean bloomWanted = r_bloom.value > 0.0001f;
-	qboolean wanted = scale != 1.0f || blurWanted || dofWanted || grainWanted || bloomWanted;
+#if !XASH_GL_STATIC
+	qboolean sunshaftsWanted = r_sunshafts.value > 0.0001f && r_sunshafts_strength.value > 0.0001f;
+#else
+	qboolean sunshaftsWanted = false;
+#endif
+	qboolean wanted = scale != 1.0f || blurWanted || dofWanted || grainWanted || bloomWanted || sunshaftsWanted;
 
 	GL_GetWindowSize( &width, &height );
 	const int bloomHeight = Q_min( height, Q_max( 1, Q_rint( r_bloom_resolution.value * 0.75f )));
 	const int bloomWidth = Q_min( width, Q_max( 1, Q_rint( (float)width * bloomHeight / Q_max( height, 1 ))));
+	const int shaftHeight = Q_min( height, Q_max( 1, Q_rint( r_sunshafts_resolution.value )));
+	const int shaftWidth = Q_min( width, Q_max( 1, Q_rint( (float)width * shaftHeight / Q_max( height, 1 ))));
 
         if( !blurWanted )
 		GL_FreeTemporalResources();
@@ -859,6 +993,10 @@ void GL_CheckRenderTargets( void )
 
 	if( !bloomWanted )
 		GL_FreeBloomResources();
+#if !XASH_GL_STATIC
+	if( !sunshaftsWanted )
+		GL_FreeSunShaftResources();
+#endif
 
 	if( FBitSet( r_scene_scale.flags, FCVAR_CHANGED ))
 	{
@@ -891,6 +1029,10 @@ void GL_CheckRenderTargets( void )
 			GL_EnsureFilmGrainSource( width, height );
 		if( bloomWanted )
 			GL_EnsureBloomResources( bloomWidth, bloomHeight );
+#if !XASH_GL_STATIC
+		if( sunshaftsWanted )
+			GL_EnsureSunShaftResources( width, height, scene_width, scene_height, shaftWidth, shaftHeight );
+#endif
 
 		pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
 		glState.sceneTargetDrawn = false;
@@ -930,6 +1072,10 @@ void GL_CheckRenderTargets( void )
 		GL_EnsureFilmGrainSource( width, height );
 	if( bloomWanted )
 		GL_EnsureBloomResources( bloomWidth, bloomHeight );
+#if !XASH_GL_STATIC
+	if( sunshaftsWanted )
+		GL_EnsureSunShaftResources( width, height, scene_width, scene_height, shaftWidth, shaftHeight );
+#endif
 	gEngfuncs.Con_Reportf( "%s: scene %dx%d (%dx MSAA), screen %dx%d\n", __func__, scene_width, scene_height, samples, width, height );
 
 	pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
@@ -2456,6 +2602,195 @@ bloom_cleanup:
 	GL_CleanupAllTextureUnits();
 	GL_SelectTexture( XASH_TEXTURE0 );
 
+}
+
+/*
+================
+GL_ApplySunShafts
+
+PrimeXT sunshafts pipeline adapted to Xash3D:
+depth/luminance mask -> horizontal Gaussian blur -> vertical Gaussian
+blur -> 32-sample radial gather with PrimeXT's soft-light composition.
+================
+*/
+void GL_ApplySunShafts( void )
+{
+#if XASH_GL_STATIC
+	return;
+#else
+	enum
+	{
+		SUNSHAFT_STAGE_MASK = 0,
+		SUNSHAFT_STAGE_BLUR_X = 1,
+		SUNSHAFT_STAGE_BLUR_Y = 2,
+		SUNSHAFT_STAGE_DRAW = 3
+	};
+
+	const gl_rendertarget_t *screen = &tr.targets.screen;
+	const gl_rendertarget_t *depthSource =
+		tr.targets.msaa.fbo ? &tr.targets.msaa : &tr.targets.scene;
+	const gl_rendertarget_t *sceneCopy = &tr.targets.sunshafts_source;
+	const gl_rendertarget_t *maskTarget = &tr.targets.sunshafts;
+	const gl_rendertarget_t *blurTarget = &tr.targets.sunshafts_blur;
+	vec3_t lightDirection, sunDirection;
+	vec3_t viewForward, viewRight, viewUp;
+	/* Xash shares the sunlight direction with PSSM; use a restrained warm daylight tint. */
+	const float sunColor[3] = { 1.0f, 0.94f, 0.82f };
+	float sunOrigin[3];
+	float farClip, fovX, fovY, sunDepth;
+	float blurOffsetX, blurOffsetY;
+	GLint oldCull = glState.faceCull;
+	matrix4x4 projection, modelview;
+	qboolean sunEffectEnabled = false;
+	gl_texture_t *maskTexture;
+
+	if( r_sunshafts.value <= 0.0001f ||
+		r_sunshafts_strength.value <= 0.0001f ||
+		!GL_RenderTargetsActive() ||
+		!screen->fbo || !screen->texnum ||
+		!sceneCopy->fbo || !sceneCopy->texnum ||
+		!maskTarget->fbo || !maskTarget->texnum ||
+		!blurTarget->fbo || !blurTarget->texnum ||
+		!tr.targets.sunshafts_depth_fbo || !tr.targets.sunshafts_depth ||
+		tr.targets.sunshafts_failed ||
+		!depthSource->fbo || !depthSource->depth ||
+		depthSource->width != tr.targets.sunshafts_depth_width ||
+		depthSource->height != tr.targets.sunshafts_depth_height ||
+		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW | RF_DRAW_OVERVIEW ) ||
+		!FBitSet( RI.rvp.flags, RF_DRAW_WORLD ))
+		return;
+
+	/* Match the renderer's directional sunlight; its cvar is light travel direction. */
+	VectorSet( lightDirection,
+		r_shadowmap_sun_x.value,
+		r_shadowmap_sun_y.value,
+		r_shadowmap_sun_z.value );
+	if( VectorNormalizeLength( lightDirection ) <= 0.0001f )
+		return;
+	VectorScale( lightDirection, -1.0f, sunDirection );
+
+	AngleVectors( RI.rvp.viewangles, viewForward, viewRight, viewUp );
+	if( VectorNormalizeLength( viewForward ) <= 0.0001f ||
+		VectorNormalizeLength( viewRight ) <= 0.0001f ||
+		VectorNormalizeLength( viewUp ) <= 0.0001f )
+		return;
+
+	fovX = RI.rvp.fov_x;
+	fovY = RI.rvp.fov_y;
+	if( fovX <= 1.0f || fovX >= 179.0f ) fovX = 90.0f;
+	if( fovY <= 1.0f || fovY >= 179.0f ) fovY = 60.0f;
+
+	sunDepth = DotProduct( sunDirection, viewForward );
+	if( sunDepth <= 0.01f )
+		return;
+
+	sunOrigin[0] = 0.5f + 0.5f * DotProduct( sunDirection, viewRight ) /
+		( sunDepth * tanf( fovX * 0.00872664625997f ));
+	sunOrigin[1] = 0.5f + 0.5f * DotProduct( sunDirection, viewUp ) /
+		( sunDepth * tanf( fovY * 0.00872664625997f ));
+	sunOrigin[2] = sunDepth;
+
+	/* R_SetupProjectionMatrix uses a 4-unit near plane for the scene depth. */
+	farClip = Q_max( 256.0f, RI.farClip );
+
+	/*
+	 * PrimeXT's gaussian shader uses 0.01953 * 0.15 UV spacing for its
+	 * 256-pixel working target. Keep the same per-texel blur radius when
+	 * r_sunshafts_resolution changes.
+	 */
+	blurOffsetX = 0.75f / Q_max( maskTarget->width, 1 );
+	blurOffsetY = 0.75f / Q_max( maskTarget->height, 1 );
+
+	/* Full-frame postprocess passes must not inherit world scissor/stencil state. */
+	pglDisable( GL_SCISSOR_TEST );
+	pglDisable( GL_STENCIL_TEST );
+	pglColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+
+	/* Resolve the completed scene color before copying the source image. */
+	GL_BindScreenTarget();
+
+	/*
+	 * Resolve depth independently. The color resolve in GL_BindScreenTarget
+	 * does not copy depth, so use a single-sample depth texture even with MSAA.
+	 */
+	pglBindFramebuffer( GL_READ_FRAMEBUFFER, depthSource->fbo );
+	pglBindFramebuffer( GL_DRAW_FRAMEBUFFER, tr.targets.sunshafts_depth_fbo );
+	pglBlitFramebuffer( 0, 0, depthSource->width, depthSource->height,
+		0, 0, tr.targets.sunshafts_depth_width, tr.targets.sunshafts_depth_height,
+		GL_DEPTH_BUFFER_BIT, GL_NEAREST );
+
+	/* Keep an untouched full-resolution copy for PrimeXT's final screen blend. */
+	GL_BlitTarget( screen, sceneCopy->fbo, 0, 0,
+		screen->width, screen->height, GL_NEAREST );
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+
+	/* Stage 0: generate PrimeXT's depth-linearized luminance/sky mask. */
+	if( !GL2_SetSunShaftEffect( true, tr.targets.sunshafts_depth,
+		SUNSHAFT_STAGE_MASK, sunOrigin, sunColor, r_sunshafts_strength.value,
+		farClip, 0.0f, 0.0f ))
+		goto sunshafts_cleanup;
+	sunEffectEnabled = true;
+	pglBindFramebuffer( GL_FRAMEBUFFER, maskTarget->fbo );
+	GL_DrawTargetQuad( sceneCopy, 0, 0,
+		maskTarget->width, maskTarget->height, GL_LINEAR, 1.0f );
+
+	/* Stage 1: PrimeXT's horizontal Gaussian blur. */
+	if( !GL2_SetSunShaftEffect( true, 0, SUNSHAFT_STAGE_BLUR_X,
+		sunOrigin, sunColor, r_sunshafts_strength.value,
+		farClip, blurOffsetX, 0.0f ))
+		goto sunshafts_cleanup;
+	pglBindFramebuffer( GL_FRAMEBUFFER, blurTarget->fbo );
+	GL_DrawTargetQuad( maskTarget, 0, 0,
+		blurTarget->width, blurTarget->height, GL_LINEAR, 1.0f );
+
+	/* Stage 2: PrimeXT's vertical Gaussian blur. */
+	if( !GL2_SetSunShaftEffect( true, 0, SUNSHAFT_STAGE_BLUR_Y,
+		sunOrigin, sunColor, r_sunshafts_strength.value,
+		farClip, 0.0f, blurOffsetY ))
+		goto sunshafts_cleanup;
+	pglBindFramebuffer( GL_FRAMEBUFFER, maskTarget->fbo );
+	GL_DrawTargetQuad( blurTarget, 0, 0,
+		maskTarget->width, maskTarget->height, GL_LINEAR, 1.0f );
+
+	/*
+	 * Stage 3: run PrimeXT's 32-sample radial gather and original soft-light
+	 * composition directly against the scene. The auxiliary uniform expects
+	 * an OpenGL object name, not Xash3D's renderer texture handle.
+	 */
+	maskTexture = R_GetTexture( maskTarget->texnum );
+	if( !maskTexture || !maskTexture->texnum )
+		goto sunshafts_cleanup;
+
+	if( !GL2_SetSunShaftEffect( true, maskTexture->texnum, SUNSHAFT_STAGE_DRAW,
+		sunOrigin, sunColor, r_sunshafts_strength.value,
+		farClip, 0.0f, 0.0f ))
+		goto sunshafts_cleanup;
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	GL_DrawTargetQuad( sceneCopy, 0, 0,
+		screen->width, screen->height, GL_LINEAR, 1.0f );
+
+sunshafts_cleanup:
+	/* Flush the final stage and restore the texture unit borrowed by the shim. */
+	if( sunEffectEnabled )
+		GL2_SetSunShaftEffect( false, 0, 0, NULL, NULL, 0.0f, farClip, 0.0f, 0.0f );
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	pglViewport( 0, 0, screen->width, screen->height );
+	Matrix4x4_CreateOrtho( projection, 0, screen->width, screen->height, 0, -99999, 99999 );
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( projection );
+	Matrix4x4_LoadIdentity( modelview );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( modelview );
+
+	GL_Cull( oldCull );
+	pglDisable( GL_BLEND );
+	pglEnable( GL_DEPTH_TEST );
+	pglDepthMask( GL_TRUE );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	GL_CleanupAllTextureUnits();
+	GL_SelectTexture( XASH_TEXTURE0 );
+#endif
 }
 
 

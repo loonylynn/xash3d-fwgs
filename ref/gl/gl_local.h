@@ -210,6 +210,14 @@ typedef struct
 	int bloom_width;
 	int bloom_height;
 	qboolean bloom_failed;
+	gl_rendertarget_t sunshafts_source; // full-resolution scene snapshot
+	gl_rendertarget_t sunshafts; // reduced-resolution mask / vertical blur
+	gl_rendertarget_t sunshafts_blur; // reduced-resolution horizontal blur target
+	GLuint sunshafts_depth; // depth copy of the 3D scene
+	GLuint sunshafts_depth_fbo; // depth-only target used to resolve MSAA depth
+	int sunshafts_depth_width;
+	int sunshafts_depth_height;
+	qboolean sunshafts_failed;
 	gl_rendertarget_t film_grain_source; // copied scene for density-based grain
 	gl_rendertarget_t history; // previous composited frame
 	gl_rendertarget_t feedback_source; // current frame snapshot
@@ -926,6 +934,11 @@ extern convar_t r_bloom_threshold;
 extern convar_t r_bloom_intensity;
 extern convar_t r_bloom_resolution;
 extern convar_t r_bloom_radius;
+extern convar_t r_sunshafts;
+extern convar_t r_sunshafts_strength;
+extern convar_t r_sunshafts_resolution;
+
+void GL_ApplySunShafts( void );
 
 //
 // engine shared convars
