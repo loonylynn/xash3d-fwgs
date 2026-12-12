@@ -4276,11 +4276,11 @@ static int R_StudioGetGeneratedBloodDecalTexture( void )
 
 static qboolean R_StudioCanMaskDecalAlpha( void )
 {
-	const qboolean multitexture =
-		GL_Support( GL_ARB_MULTITEXTURE ) ||
+	/* Texture-env combine is core from OpenGL 1.3; multitexture alone is not enough. */
+	const qboolean textureEnvCombine =
 		glConfig.version_major > 1 ||
 		( glConfig.version_major == 1 && glConfig.version_minor >= 3 );
-	return multitexture && glConfig.max_texture_units > 1;
+	return textureEnvCombine && glConfig.max_texture_units > 1;
 }
 
 static void R_StudioDrawDecalsForMesh(
