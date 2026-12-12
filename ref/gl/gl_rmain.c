@@ -1225,6 +1225,7 @@ void R_RenderScene( void )
 	R_DrawEntitiesOnList();
 
 	R_DrawWaterSurfaces();
+	R_WeatherDraw();
 
 	// Draw the viewmodel after the world and water so the final image pass
 	// includes it together with all other visible 3D elements.
