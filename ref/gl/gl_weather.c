@@ -164,7 +164,7 @@ static void Weather_Spawn( weather_particle_t *particle, qboolean snow )
 	}
 
 	VectorCopy( start, particle->origin );
-	particle->phase = Weather_Random() * (float)M_PI * 2.0f;
+	particle->phase = Weather_Random() * M_PI_F * 2.0f;
 	particle->size = snow ? (2.5f + Weather_Random() * 3.0f) : (0.6f + Weather_Random() * 0.5f);
 	particle->drift_x = (Weather_Random() * 2.0f - 1.0f) * r_weather_random_x.value;
 	particle->drift_y = (Weather_Random() * 2.0f - 1.0f) * r_weather_random_y.value;
@@ -289,7 +289,7 @@ void R_WeatherDraw( void )
 	float maxDistance, maxDistanceSquared;
 
 	if( !FBitSet( RI.rvp.flags, RF_DRAW_WORLD ) ||
-		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_DRAW_OVERVIEW | RF_ONLY_CLIENTDRAW ))
+		(RI.rvp.flags & (RF_DRAW_CUBEMAP | RF_DRAW_OVERVIEW | RF_ONLY_CLIENTDRAW)))
 		return;
 
 	Weather_Update();
