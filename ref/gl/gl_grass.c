@@ -247,7 +247,7 @@ static void Grass_AddInstance( const vec3_t origin, int typeIndex, float light )
 	instance = &grass_instances[grass_instance_count++];
 	VectorCopy( origin, instance->origin );
 	instance->size = (type->min_scale + Grass_Random() * (type->max_scale - type->min_scale)) * 16.0f;
-	instance->angle = Grass_Random() * (float)M_PI * 2.0f;
+	instance->angle = Grass_Random() * 3.14159265358979323846f * 2.0f;
 	instance->phase = Grass_Random() * (float)M_PI * 2.0f;
 	instance->light = Grass_Clamp( light, 0.25f, 1.15f );
 	instance->type = typeIndex;
