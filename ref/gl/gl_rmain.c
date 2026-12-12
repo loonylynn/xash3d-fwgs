@@ -159,8 +159,9 @@ static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited, const 
 		ent->curstate.movetype == MOVETYPE_FOLLOW || !R_OpaqueEntity( ent ))
 		return;
 
-	// Brush-model entities are excluded from the entity shadow-caster pass.
-	if( ent->model->type != mod_alias &&
+	// Only opaque brush, Alias and Studio models have compatible depth paths.
+	if( ent->model->type != mod_brush &&
+		ent->model->type != mod_alias &&
 		ent->model->type != mod_studio )
 		return;
 
@@ -172,6 +173,7 @@ static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited, const 
 
 	switch( ent->model->type )
 	{
+	case mod_brush: R_DrawBrushModelShadow( ent ); break;
 	case mod_alias: R_DrawAliasModelShadow( ent ); break;
 	case mod_studio: R_DrawStudioModelShadow( ent ); break;
 	default: break;
@@ -259,6 +261,156 @@ void R_DrawEntityShadowCasters( const matrix4x4 lightView, const matrix4x4 light
 	tr.blend = savedBlend;
 	tr.viewent = savedViewEnt;
 }
+
+
+#if !XASH_GL_STATIC
+/*
+==========================
+R_DrawOneEntityShadowReceiver
+==========================
+*/
+static void R_DrawOneEntityShadowReceiver( cl_entity_t *ent, byte *visited, const cl_entity_t *viewEnt )
+{
+	if( !ent || !ent->model || ent == CL_GetEntityByIndex( 0 ))
+		return;
+
+	if( ent->index > 0 && ent->index <= MAX_EDICTS )
+	{
+		if( visited[ent->index] )
+			return;
+		visited[ent->index] = 1;
+	}
+
+	if( ent == viewEnt && !ENGINE_GET_PARM( PARM_THIRDPERSON ))
+		return;
+	if( FBitSet( ent->curstate.effects, EF_NODRAW | EF_NOSHADOW ) ||
+		ent->curstate.movetype == MOVETYPE_FOLLOW || !R_OpaqueEntity( ent ))
+		return;
+
+	if( ent->model->type != mod_brush &&
+		ent->model->type != mod_alias &&
+		ent->model->type != mod_studio )
+		return;
+
+	// The camera frustum is active here; only visible receiver geometry is needed.
+	if( !R_ShadowEntityInLightBounds( ent ))
+		return;
+
+	RI.currententity = ent;
+	RI.currentmodel = ent->model;
+
+	switch( ent->model->type )
+	{
+	case mod_brush: R_DrawBrushModelShadow( ent ); break;
+	case mod_alias: R_DrawAliasModelShadow( ent ); break;
+	case mod_studio: R_DrawStudioModelShadow( ent ); break;
+	default: break;
+	}
+}
+
+/*
+==========================
+R_DrawEntityShadowReceivers
+
+First call with applyShadow=false writes visible opaque entity depth into the
+camera depth buffer without touching color. The later shadow-only pass uses
+GL_EQUAL so only frontmost visible model surfaces receive the multiplicative
+shadow term. This prevents hidden/back-facing triangles from darkening a model.
+==========================
+*/
+void R_DrawEntityShadowReceivers( qboolean applyShadow )
+{
+	if( !tr.draw_list || !tr.draw_list->num_solid_entities )
+		return;
+
+	const ref_instance_t savedRI = RI;
+	vec3_t savedModelorg;
+	VectorCopy( tr.modelorg, savedModelorg );
+	const qboolean savedModelviewIdentity = tr.modelviewIdentity;
+	const qboolean savedFlipViewModel = tr.fFlipViewModel;
+	const float savedBlend = tr.blend;
+	cl_entity_t *savedViewEnt = tr.viewent;
+
+	GLboolean oldColorMask[4];
+	GLboolean oldDepthWrite = GL_TRUE;
+	GLboolean oldBlend = pglIsEnabled( GL_BLEND );
+	GLboolean oldAlphaTest = pglIsEnabled( GL_ALPHA_TEST );
+	GLboolean oldFog = pglIsEnabled( GL_FOG );
+	GLboolean oldDepthTest = pglIsEnabled( GL_DEPTH_TEST );
+	GLint oldDepthFunc = GL_LEQUAL;
+	GLint oldBlendSrc = GL_SRC_ALPHA;
+	GLint oldBlendDst = GL_ONE_MINUS_SRC_ALPHA;
+	GLfloat oldColor[4];
+
+	pglGetBooleanv( GL_COLOR_WRITEMASK, oldColorMask );
+	pglGetBooleanv( GL_DEPTH_WRITEMASK, &oldDepthWrite );
+	pglGetIntegerv( GL_DEPTH_FUNC, &oldDepthFunc );
+	pglGetIntegerv( GL_BLEND_SRC, &oldBlendSrc );
+	pglGetIntegerv( GL_BLEND_DST, &oldBlendDst );
+	pglGetFloatv( GL_CURRENT_COLOR, oldColor );
+
+	// Restore the camera matrices explicitly after the two light-space draws.
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( RI.projectionMatrix );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( RI.worldviewMatrix );
+	tr.modelviewIdentity = true;
+	tr.fFlipViewModel = false;
+	tr.blend = 1.0f;
+
+	if( applyShadow )
+	{
+		GL2_SetShadowMapReceiverOnly( true );
+		pglColorMask( oldColorMask[0], oldColorMask[1], oldColorMask[2], oldColorMask[3] );
+		pglDepthMask( GL_FALSE );
+		pglDepthFunc( GL_EQUAL );
+		pglEnable( GL_BLEND );
+		pglBlendFunc( GL_DST_COLOR, GL_ZERO );
+	}
+	else
+	{
+		GL2_SetShadowMapReceiverOnly( false );
+		pglColorMask( GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE );
+		pglDepthMask( GL_TRUE );
+		pglDepthFunc( GL_LEQUAL );
+		pglDisable( GL_BLEND );
+	}
+	pglEnable( GL_DEPTH_TEST );
+	pglDisable( GL_FOG );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+
+	byte visited[MAX_EDICTS + 1] = { 0 };
+	for( uint i = 0; i < tr.draw_list->num_solid_entities; ++i )
+		R_DrawOneEntityShadowReceiver( tr.draw_list->solid_entities[i], visited, savedViewEnt );
+
+	GL_CleanUpTextureUnits( 0 );
+	GL_SelectTexture( XASH_TEXTURE0 );
+	if( applyShadow )
+		GL2_SetShadowMapReceiverOnly( false );
+
+	RI = savedRI;
+	VectorCopy( savedModelorg, tr.modelorg );
+	tr.modelviewIdentity = savedModelviewIdentity;
+	tr.fFlipViewModel = savedFlipViewModel;
+	tr.blend = savedBlend;
+	tr.viewent = savedViewEnt;
+
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( RI.projectionMatrix );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( RI.modelviewMatrix );
+
+	pglBlendFunc( oldBlendSrc, oldBlendDst );
+	if( oldBlend ) pglEnable( GL_BLEND ); else pglDisable( GL_BLEND );
+	if( oldAlphaTest ) pglEnable( GL_ALPHA_TEST ); else pglDisable( GL_ALPHA_TEST );
+	if( oldFog ) pglEnable( GL_FOG ); else pglDisable( GL_FOG );
+	if( oldDepthTest ) pglEnable( GL_DEPTH_TEST ); else pglDisable( GL_DEPTH_TEST );
+	pglColorMask( oldColorMask[0], oldColorMask[1], oldColorMask[2], oldColorMask[3] );
+	pglDepthMask( oldDepthWrite );
+	pglDepthFunc( oldDepthFunc );
+	pglColor4f( oldColor[0], oldColor[1], oldColor[2], oldColor[3] );
+}
+#endif
 
 /*
 ===============
