@@ -132,7 +132,7 @@ static void Weather_Spawn( weather_particle_t *particle, qboolean snow )
 {
 	const float distance = Weather_Clamp( r_weather_distance.value, WEATHER_MIN_DISTANCE, WEATHER_MAX_DISTANCE );
 	const float height = Weather_Clamp( r_weather_height.value, WEATHER_MIN_HEIGHT, WEATHER_MAX_HEIGHT );
-	const float angle = Weather_Random() * (float)M_PI * 2.0f;
+	const float angle = Weather_Random() * 3.14159265358979323846f * 2.0f;
 	const float radius = sqrtf( Weather_Random() ) * distance * 0.5f;
 	vec3_t start, end;
 	float worldFloor = RI.rvp.vieworigin[2] - height - distance;
