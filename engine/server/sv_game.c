@@ -671,17 +671,26 @@ void SV_RestartDecals( void )
 		if( FBitSet( entry->flags, FDECAL_PERMANENT ))
 			continue;
 
-		int modelIndex = SV_PEntityOfEntIndex( entry->entityIndex, true )->v.modelindex;
+		edict_t *pEdict = SV_PEntityOfEntIndex( entry->entityIndex, true );
+		int modelIndex = SV_IsValidEdict( pEdict ) ? pEdict->v.modelindex : 0;
 
 		// game override
-		if( SV_RestoreCustomDecal( entry, SV_PEntityOfEntIndex( entry->entityIndex, true ), false ))
+		if( SV_RestoreCustomDecal( entry, pEdict, false ))
 			continue;
 
-		int decalIndex = pfnDecalIndex( entry->name );
+		if( FBitSet( entry->flags, FDECAL_STUDIO ))
+		{
+			if( ref.dllFuncs.R_RestoreStudioDecal )
+			{
+				int studioTexture = entry->studio_state.skin == 2 ?
+					0 : pfnDecalIndex( entry->name );
+				ref.dllFuncs.R_RestoreStudioDecal( entry, studioTexture );
+			}
+			continue;
+		}
 
-		// studiodecals will be restored at game-side
-		if( !FBitSet( entry->flags, FDECAL_STUDIO ))
-			SV_CreateDecal( msg, entry->position, decalIndex, entry->entityIndex, modelIndex, entry->flags, entry->scale );
+		int decalIndex = pfnDecalIndex( entry->name );
+		SV_CreateDecal( msg, entry->position, decalIndex, entry->entityIndex, modelIndex, entry->flags, entry->scale );
 	}
 
 	Z_Free( list );
