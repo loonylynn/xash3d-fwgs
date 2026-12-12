@@ -65,9 +65,9 @@ CVAR_DEFINE_AUTO( r_bloom_threshold, "0.80", FCVAR_GLCONFIG, "minimum scene brig
 CVAR_DEFINE_AUTO( r_bloom_intensity, "1", FCVAR_GLCONFIG, "additive bloom intensity (0 to 1)" );
 CVAR_DEFINE_AUTO( r_bloom_resolution, "320", FCVAR_GLCONFIG, "bloom target height control; lower values are faster" );
 CVAR_DEFINE_AUTO( r_bloom_radius, "1.5", FCVAR_GLCONFIG, "bloom blur radius in reduced-resolution pixels" );
-CVAR_DEFINE_AUTO( r_sunshafts, "1", FCVAR_GLCONFIG, "enable PrimeXT-style directional sunshafts" );
-CVAR_DEFINE_AUTO( r_sunshafts_strength, "0.35", FCVAR_GLCONFIG, "sunshaft light contribution (0 to 1)" );
-CVAR_DEFINE_AUTO( r_sunshafts_resolution, "192", FCVAR_GLCONFIG, "sunshaft target height; lower values are faster" );
+CVAR_DEFINE_AUTO( r_sunshafts, "1", FCVAR_GLCONFIG, "enable depth-masked screen-space sunshafts (separable Gaussian blur and 32-tap radial scattering)" );
+CVAR_DEFINE_AUTO( r_sunshafts_strength, "0.35", FCVAR_GLCONFIG, "blend strength of the soft-light sunshaft composite (0 to 1)" );
+CVAR_DEFINE_AUTO( r_sunshafts_resolution, "192", FCVAR_GLCONFIG, "vertical pixel resolution of the sunshaft mask and Gaussian blur targets" );
 
 
 gl_globals_t	tr;
