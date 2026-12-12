@@ -2585,8 +2585,11 @@ void GL_ApplySunShafts( void )
 	sunX = 0.5f + DotProduct( sunDirection, RI.vright ) / ( 2.0f * forward * tanHalfFovX );
 	sunY = 0.5f + DotProduct( sunDirection, RI.vup ) / ( 2.0f * forward * tanHalfFovY );
 
-	if( sunX < -0.75f || sunX > 1.75f || sunY < -0.75f || sunY > 1.75f )
-		return;
+	// Keep the directional source usable while it is outside the viewport.
+	// This is important for shafts entering from above the screen; the shader
+	// naturally turns the radial rays into near-parallel streaks at long range.
+	sunX = bound( -3.5f, sunX, 4.5f );
+	sunY = bound( -3.5f, sunY, 4.5f );
 
 	GL_BindScreenTarget();
 	if( !GL_CaptureSunShaftsDepth() )

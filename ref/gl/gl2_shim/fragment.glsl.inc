@@ -282,7 +282,7 @@
 "        accumulated += mask * weight;\n"
 "        totalWeight += weight;\n"
 "    }\n"
-"    float sunDistanceFade = clamp(1.0 - length(toSun) * 0.18, 0.0, 1.0);\n"
+"    float sunDistanceFade = 1.0 / (1.0 + length(toSun) * 0.12);\n"
 "    float shafts = accumulated / max(totalWeight, 0.0001);\n"
 "    oFragColor = vec4(vec3(shafts * sunDistanceFade), 1.0);\n"
 "    return;\n"
