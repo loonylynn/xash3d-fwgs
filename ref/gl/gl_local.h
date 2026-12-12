@@ -484,6 +484,7 @@ void R_DrawWaterSurfaces( void );
 void R_DrawBrushModel( cl_entity_t *e );
 void R_DrawBrushModelShadow( cl_entity_t *e );
 void R_DrawEntityShadowCasters( const matrix4x4 lightView, const matrix4x4 lightProjection, const vec3_t lightEye, float halfExtent, float depthRadius );
+void R_DrawEntityShadowReceivers( qboolean applyShadow );
 void GL_SubdivideSurface( model_t *mod, msurface_t *fa );
 void GL_SetupFogColorForSurfaces( void );
 void R_DrawAlphaTextureChains( void );
