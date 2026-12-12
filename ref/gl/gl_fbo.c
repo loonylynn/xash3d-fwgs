@@ -964,7 +964,7 @@ void GL_CheckRenderTargets( void )
 	qboolean grainWanted = r_film_grain.value > 0.0001f;
 	qboolean bloomWanted = r_bloom.value > 0.0001f;
 #if !XASH_GL_STATIC
-	qboolean sunshaftsWanted = r_sunshafts.value > 0.0001f;
+	qboolean sunshaftsWanted = r_sunshafts.value > 0.0001f && r_sunshafts_strength.value > 0.0001f;
 #else
 	qboolean sunshaftsWanted = false;
 #endif
@@ -2620,7 +2620,7 @@ void GL_ApplySunShafts( void )
 	vec3_t viewForward, viewRight, viewUp;
 	const float sunColor[3] = { 1.0f, 0.94f, 0.82f };
 	float fovX, fovY, sunDepth, sunX, sunY;
-	GLint oldCull;
+	GLint oldCull = glState.faceCull;
 	matrix4x4 projection, modelview;
 
 	if( r_sunshafts.value <= 0.0001f ||
@@ -2719,7 +2719,6 @@ void GL_ApplySunShafts( void )
 	Matrix4x4_LoadIdentity( modelview );
 	pglMatrixMode( GL_MODELVIEW );
 	GL_LoadMatrix( modelview );
-	oldCull = glState.faceCull;
 	GL_Cull( oldCull );
 	pglDisable( GL_BLEND );
 	pglEnable( GL_DEPTH_TEST );
