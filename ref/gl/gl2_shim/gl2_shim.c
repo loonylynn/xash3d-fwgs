@@ -82,6 +82,8 @@ typedef struct
 	GLint uShadowMap;
 	GLint uShadowMatrix;
 	GLint uShadowMatrixFar;
+	GLint uShadowViewInverse;
+	GLint uShadowReceiverOnly;
 	GLint uShadowOrigin;
 	GLint uShadowViewForward;
 	GLint uShadowSplitDistance;
@@ -133,6 +135,7 @@ static struct
 	qboolean shadow_map;
 	GLfloat shadow_map_matrix[16];
 	GLfloat shadow_map_matrix_far[16];
+	GLfloat shadow_map_view_inverse[16];
 	GLfloat shadow_map_origin[3];
 	GLfloat shadow_map_view_forward[3];
 	GLfloat shadow_map_split_distance;
@@ -141,6 +144,7 @@ static struct
 	GLfloat shadow_map_bias;
 	GLfloat shadow_map_filter_radius;
 	GLfloat shadow_map_texel_size[2];
+	qboolean shadow_map_receiver_only;
 	GLuint shadow_map_previous_binding_2d;
 	GLint shadow_map_previous_texture;
 	GLint shadow_map_previous_texture_index;
@@ -428,6 +432,8 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	prog->uShadowMap = pglGetUniformLocationARB( glprog, "uShadowMap" );
 	prog->uShadowMatrix = pglGetUniformLocationARB( glprog, "uShadowMatrix" );
 	prog->uShadowMatrixFar = pglGetUniformLocationARB( glprog, "uShadowMatrixFar" );
+	prog->uShadowViewInverse = pglGetUniformLocationARB( glprog, "uShadowViewInverse" );
+	prog->uShadowReceiverOnly = pglGetUniformLocationARB( glprog, "uShadowReceiverOnly" );
 	prog->uShadowOrigin = pglGetUniformLocationARB( glprog, "uShadowOrigin" );
 	prog->uShadowViewForward = pglGetUniformLocationARB( glprog, "uShadowViewForward" );
 	prog->uShadowSplitDistance = pglGetUniformLocationARB( glprog, "uShadowSplitDistance" );
@@ -547,6 +553,10 @@ static gl2wrap_prog_t *GL2_SetProg( const GLuint flags )
 				pglUniformMatrix4fvARB( prog->uShadowMatrix, 1, false, gl2wrap.shadow_map_matrix );
 			if( prog->uShadowMatrixFar >= 0 )
 				pglUniformMatrix4fvARB( prog->uShadowMatrixFar, 1, false, gl2wrap.shadow_map_matrix_far );
+			if( prog->uShadowViewInverse >= 0 )
+				pglUniformMatrix4fvARB( prog->uShadowViewInverse, 1, false, gl2wrap.shadow_map_view_inverse );
+			if( prog->uShadowReceiverOnly >= 0 )
+				pglUniform1fARB( prog->uShadowReceiverOnly, gl2wrap.shadow_map_receiver_only ? 1.0f : 0.0f );
 			if( prog->uShadowOrigin >= 0 )
 				pglUniform3fvARB( prog->uShadowOrigin, 1, gl2wrap.shadow_map_origin );
 			if( prog->uShadowViewForward >= 0 )
@@ -1232,7 +1242,11 @@ qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float n
 		gl2wrap.shadow_map = true;
 		memcpy( gl2wrap.shadow_map_matrix, nearMatrix, sizeof( gl2wrap.shadow_map_matrix ));
 		memcpy( gl2wrap.shadow_map_matrix_far, farMatrix, sizeof( gl2wrap.shadow_map_matrix_far ));
+		matrix4x4 inverseView;
+		Matrix4x4_Invert_Simple( inverseView, RI.worldviewMatrix );
+		Matrix4x4_ToArrayFloatGL( inverseView, gl2wrap.shadow_map_view_inverse );
 		memcpy( gl2wrap.shadow_map_origin, viewOrigin, sizeof( gl2wrap.shadow_map_origin ));
+		gl2wrap.shadow_map_receiver_only = false;
 		memcpy( gl2wrap.shadow_map_view_forward, viewForward, sizeof( gl2wrap.shadow_map_view_forward ));
 		gl2wrap.shadow_map_split_distance = bound( 0.0f, splitDistance, 8192.0f );
 		gl2wrap.shadow_map_blend_distance = bound( 0.0f, blendDistance, 8192.0f );
@@ -1263,6 +1277,7 @@ qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float n
 	else
 	{
 		gl2wrap.shadow_map = false;
+		gl2wrap.shadow_map_receiver_only = false;
 		// Some legacy devices expose the shim but fewer than three texture units.
 		// In that case the feature was never enabled, so do not select unit 2.
 		if( glConfig.max_teximage_units >= 3 && gl2wrap.shadow_map_binding_saved )
@@ -1281,6 +1296,14 @@ qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float n
 	return true;
 }
 
+void GL2_SetShadowMapReceiverOnly( qboolean enabled )
+{
+	if( !gl2wrap_init )
+		return;
+
+	GL2_FlushPrims();
+	gl2wrap.shadow_map_receiver_only = enabled && gl2wrap.shadow_map;
+}
 
 
 static void APIENTRY GL2_End( void )
