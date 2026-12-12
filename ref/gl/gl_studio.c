@@ -151,7 +151,7 @@ CVAR_DEFINE_AUTO( r_viewmodel_heat_softness, "0.12", FCVAR_GLCONFIG, "weapon hea
 CVAR_DEFINE_AUTO( r_viewmodel_heat_debug, "0", 0, "1=solid CPU diagnostic; 2=real heat field CPU diagnostic" );
 CVAR_DEFINE_AUTO( r_studio_decals, "1", FCVAR_GLCONFIG, "enable persistent decals on animated studio models" );
 CVAR_DEFINE_AUTO( r_studio_decals_limit, "96", FCVAR_GLCONFIG, "maximum renderer-owned studio decals" );
-CVAR_DEFINE_AUTO( r_studio_decals_per_entity, "24", FCVAR_GLCONFIG, "maximum studio decals retained per entity" );
+CVAR_DEFINE_AUTO( r_studio_decals_per_entity, "32", FCVAR_GLCONFIG, "maximum studio decals retained per entity" );
 static cvar_t			*cl_righthand = NULL;
 
 static r_studio_interface_t	*pStudioDraw;
@@ -4517,8 +4517,8 @@ static int R_StudioQueueDecal(
 			decal->bloodColor == bloodColor &&
 			fabsf( decal->radius - radius ) < 0.05f;
 		for( int axis = 0; axis < 3 && duplicate; ++axis )
-			if( fabsf( decal->rayStart[axis] - rayStart[axis] ) > 0.15f ||
-				fabsf( decal->impactPosition[axis] - impactPosition[axis] ) > 0.15f )
+			if( fabsf( decal->rayStart[axis] - rayStart[axis] ) > 0.01f ||
+				fabsf( decal->impactPosition[axis] - impactPosition[axis] ) > 0.01f )
 				duplicate = false;
 		if( duplicate )
 			return 1;
@@ -4617,7 +4617,7 @@ static int R_StudioDecalProject(
 	R_GetDecalDimensions( textureIndex, &width, &height );
 	const float decalScale = bound( 0.01f, scale, 16.0f );
 	const float radius = bound(
-		1.0f, Q_max( width, height ) * 0.25f / decalScale, 32.0f );
+		1.0f, Q_max( width, height ) * 0.5f / decalScale, 32.0f );
 
 	return R_StudioQueueDecal(
 		entityIndex, 0, -1, rayStart, impactPosition,
