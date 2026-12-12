@@ -2598,6 +2598,139 @@ bloom_cleanup:
 
 }
 
+/*
+================
+GL_ApplySunShafts
+
+Depth-masked radial light scattering from the directional sun. A low-resolution
+scene/depth sample avoids CPU readback and keeps the pass inexpensive.
+================
+*/
+void GL_ApplySunShafts( void )
+{
+#if XASH_GL_STATIC
+	return;
+#else
+	const gl_rendertarget_t *screen = &tr.targets.screen;
+	const gl_rendertarget_t *depthSource =
+		tr.targets.msaa.fbo ? &tr.targets.msaa : &tr.targets.scene;
+	const gl_rendertarget_t *shaftSource = &tr.targets.sunshafts_source;
+	const gl_rendertarget_t *shaftTarget = &tr.targets.sunshafts;
+	vec3_t lightDirection, sunDirection;
+	vec3_t viewForward, viewRight, viewUp;
+	const float sunColor[3] = { 1.0f, 0.94f, 0.82f };
+	float fovX, fovY, sunDepth, sunX, sunY;
+	GLint oldCull;
+	matrix4x4 projection, modelview;
+
+	if( r_sunshafts.value <= 0.0001f ||
+		r_sunshafts_strength.value <= 0.0001f ||
+		!GL_RenderTargetsActive() ||
+		!screen->fbo || !screen->texnum ||
+		!shaftSource->fbo || !shaftSource->texnum ||
+		!shaftTarget->fbo || !shaftTarget->texnum ||
+		!tr.targets.sunshafts_depth_fbo || !tr.targets.sunshafts_depth ||
+		tr.targets.sunshafts_failed ||
+		!depthSource->fbo || !depthSource->depth ||
+		depthSource->width != tr.targets.sunshafts_depth_width ||
+		depthSource->height != tr.targets.sunshafts_depth_height ||
+		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW | RF_DRAW_OVERVIEW ) ||
+		!FBitSet( RI.rvp.flags, RF_DRAW_WORLD ))
+		return;
+
+	/* The cvar vector is the light's travel direction; the sun is opposite it. */
+	VectorSet( lightDirection,
+		r_shadowmap_sun_x.value,
+		r_shadowmap_sun_y.value,
+		r_shadowmap_sun_z.value );
+	if( VectorNormalizeLength( lightDirection ) <= 0.0001f )
+		return;
+	VectorScale( lightDirection, -1.0f, sunDirection );
+
+	AngleVectors( RI.rvp.viewangles, viewForward, viewRight, viewUp );
+	if( VectorNormalizeLength( viewForward ) <= 0.0001f ||
+		VectorNormalizeLength( viewRight ) <= 0.0001f ||
+		VectorNormalizeLength( viewUp ) <= 0.0001f )
+		return;
+
+	fovX = RI.rvp.fov_x;
+	fovY = RI.rvp.fov_y;
+	if( fovX <= 1.0f || fovX >= 179.0f ) fovX = 90.0f;
+	if( fovY <= 1.0f || fovY >= 179.0f ) fovY = 60.0f;
+
+	sunDepth = DotProduct( sunDirection, viewForward );
+	if( sunDepth <= 0.01f )
+		return; /* the sun is behind the camera or nearly parallel to the view plane */
+
+	sunX = 0.5f + 0.5f * DotProduct( sunDirection, viewRight ) /
+		( sunDepth * tanf( fovX * 0.00872664625997f ));
+	sunY = 0.5f + 0.5f * DotProduct( sunDirection, viewUp ) /
+		( sunDepth * tanf( fovY * 0.00872664625997f ));
+
+	/* Resolve the completed scene color first. */
+	GL_BindScreenTarget();
+
+	/*
+	 * Resolve depth separately. The MSAA color resolve does not copy depth,
+	 * so the depth-only destination is single-sample even when the scene is
+	 * rendered through the multisample target.
+	 */
+	pglBindFramebuffer( GL_READ_FRAMEBUFFER, depthSource->fbo );
+	pglBindFramebuffer( GL_DRAW_FRAMEBUFFER, tr.targets.sunshafts_depth_fbo );
+	pglBlitFramebuffer( 0, 0, depthSource->width, depthSource->height,
+		0, 0, tr.targets.sunshafts_depth_width, tr.targets.sunshafts_depth_height,
+		GL_DEPTH_BUFFER_BIT, GL_NEAREST );
+
+	/* Snapshot screen color before the radial shader samples it. */
+	GL_BlitTarget( screen, shaftSource->fbo, 0, 0,
+		screen->width, screen->height, GL_NEAREST );
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+
+	GL_Bind( XASH_TEXTURE0, shaftSource->texnum );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+
+	if( !GL2_SetSunShaftEffect( true, tr.targets.sunshafts_depth,
+		sunX, sunY, sunColor, r_sunshafts_strength.value,
+		r_sunshafts_density.value, r_sunshafts_threshold.value ))
+	{
+		GL2_SetSunShaftEffect( false, 0, 0.0f, 0.0f, sunColor, 0.0f, 0.0f, 0.0f );
+		GL_CleanupAllTextureUnits();
+		GL_SelectTexture( XASH_TEXTURE0 );
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+		return;
+	}
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, shaftTarget->fbo );
+	GL_DrawTargetQuad( shaftSource, 0, 0,
+		shaftTarget->width, shaftTarget->height, GL_LINEAR, 1.0f );
+	GL2_SetSunShaftEffect( false, 0, 0.0f, 0.0f, sunColor, 0.0f, 0.0f, 0.0f );
+
+	/* Add the low-resolution shaft image over the already resolved scene. */
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	GL_DrawBloomComposite( shaftTarget, screen->width, screen->height, 1.0f );
+
+	/* Restore the screen FBO, viewport, matrices and normal 3D state. */
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	pglViewport( 0, 0, screen->width, screen->height );
+	Matrix4x4_CreateOrtho( projection, 0, screen->width, screen->height, 0, -99999, 99999 );
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( projection );
+	Matrix4x4_LoadIdentity( modelview );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( modelview );
+	oldCull = glState.faceCull;
+	GL_Cull( oldCull );
+	pglDisable( GL_BLEND );
+	pglEnable( GL_DEPTH_TEST );
+	pglDepthMask( GL_TRUE );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	GL_CleanupAllTextureUnits();
+	GL_SelectTexture( XASH_TEXTURE0 );
+#endif
+}
+
+
 
 
 
