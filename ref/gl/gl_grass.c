@@ -467,7 +467,7 @@ void R_GrassDraw( void )
 
 			for( int plane = 0; plane < 2; ++plane )
 			{
-				float angle = instance->angle + (float)plane * ((float)M_PI * 0.5f);
+				float angle = instance->angle + (float)plane * (M_PI_F * 0.5f);
 				float halfWidth = instance->size * 0.19f;
 				side[0] = cosf( angle ) * halfWidth;
 				side[1] = sinf( angle ) * halfWidth;
