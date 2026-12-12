@@ -19,6 +19,10 @@
 #include <stdint.h>
 #include <string.h>
 
+#ifndef PM_STUDIO_IGNORE
+#define PM_STUDIO_IGNORE 0x00000001
+#endif
+
 #define WEATHER_MAX_PARTICLES 4096
 #define WEATHER_DEFAULT_HEIGHT 1024.0f
 #define WEATHER_MIN_DISTANCE 128.0f
@@ -153,7 +157,7 @@ static void Weather_Spawn( weather_particle_t *particle, qboolean snow )
 	particle->end_z = worldFloor;
 	if( gEngfuncs.CL_TraceLine )
 	{
-		struct pmtrace_s trace = gEngfuncs.CL_TraceLine( start, end, 0 );
+		struct pmtrace_s trace = gEngfuncs.CL_TraceLine( start, end, PM_STUDIO_IGNORE );
 		if( !trace.startsolid && !trace.allsolid && trace.fraction < 1.0f )
 		{
 			particle->end_z = trace.endpos[2];
