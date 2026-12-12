@@ -197,6 +197,20 @@ static void Grass_LoadTypes( void )
 	free( fileData );
 }
 
+static qboolean Grass_ContainsCase( const char *text, const char *needle )
+{
+	if( !text || !needle || !needle[0] )
+		return false;
+
+	size_t length = strlen( needle );
+	for( const char *p = text; *p; ++p )
+	{
+		if( !strncasecmp( p, needle, length ))
+			return true;
+	}
+	return false;
+}
+
 static int Grass_FindType( const char *surfaceName )
 {
 	for( int i = 0; i < grass_type_count; ++i )
@@ -207,7 +221,7 @@ static int Grass_FindType( const char *surfaceName )
 
 	// Preserve the useful zero-configuration behaviour: surfaces whose texture
 	// name explicitly contains "grass" receive the built-in blade texture.
-	if( surfaceName && strcasestr( surfaceName, "grass" ) &&
+	if( surfaceName && Grass_ContainsCase( surfaceName, "grass" ) &&
 		grass_type_count < GRASS_MAX_TYPES )
 	{
 		Grass_AddType( surfaceName, NULL, GRASS_DEFAULT_DENSITY,
@@ -232,14 +246,11 @@ static void Grass_AddInstance( const vec3_t origin, int typeIndex, float light )
 		int newCapacity = grass_instance_capacity ? grass_instance_capacity * 2 : 256;
 		if( newCapacity > GRASS_MAX_INSTANCES )
 			newCapacity = GRASS_MAX_INSTANCES;
-		grass_instances = (grass_instance_t *)realloc( grass_instances,
+		grass_instance_t *newInstances = (grass_instance_t *)realloc( grass_instances,
 			sizeof( grass_instance_t ) * newCapacity );
-		if( !grass_instances )
-		{
-			grass_instance_capacity = 0;
-			grass_instance_count = 0;
+		if( !newInstances )
 			return;
-		}
+		grass_instances = newInstances;
 		grass_instance_capacity = newCapacity;
 	}
 
@@ -248,7 +259,7 @@ static void Grass_AddInstance( const vec3_t origin, int typeIndex, float light )
 	VectorCopy( origin, instance->origin );
 	instance->size = (type->min_scale + Grass_Random() * (type->max_scale - type->min_scale)) * 16.0f;
 	instance->angle = Grass_Random() * 3.14159265358979323846f * 2.0f;
-	instance->phase = Grass_Random() * (float)M_PI * 2.0f;
+	instance->phase = Grass_Random() * M_PI_F * 2.0f;
 	instance->light = Grass_Clamp( light, 0.25f, 1.15f );
 	instance->type = typeIndex;
 }
@@ -313,8 +324,8 @@ static void Grass_BuildWorld( void )
 			!surface->texinfo->texture )
 			continue;
 
-		if( FBitSet( surface->flags, SURF_DRAWSKY | SURF_DRAWTURB |
-			SURF_TRANSPARENT | SURF_DRAWTILED ))
+		if( (surface->flags & (SURF_DRAWSKY | SURF_DRAWTURB |
+			SURF_TRANSPARENT | SURF_DRAWTILED)))
 			continue;
 
 		normalZ = plane->normal[2];
@@ -388,7 +399,7 @@ void R_GrassDraw( void )
 	qboolean anyDrawn = false;
 
 	if( !r_grass.value || !FBitSet( RI.rvp.flags, RF_DRAW_WORLD ) ||
-		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_DRAW_OVERVIEW | RF_ONLY_CLIENTDRAW ) ||
+		(RI.rvp.flags & (RF_DRAW_CUBEMAP | RF_DRAW_OVERVIEW | RF_ONLY_CLIENTDRAW)) ||
 		!tr.worldmodel )
 		return;
 
