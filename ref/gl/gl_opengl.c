@@ -1345,6 +1345,18 @@ static void GL_InitCommands( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_sunshafts );
 	gEngfuncs.Cvar_RegisterVariable( &r_sunshafts_strength );
 	gEngfuncs.Cvar_RegisterVariable( &r_sunshafts_resolution );
+	gEngfuncs.Cvar_RegisterVariable( &r_weather );
+	gEngfuncs.Cvar_RegisterVariable( &r_weather_density );
+	gEngfuncs.Cvar_RegisterVariable( &r_weather_distance );
+	gEngfuncs.Cvar_RegisterVariable( &r_weather_height );
+	gEngfuncs.Cvar_RegisterVariable( &r_weather_wind_x );
+	gEngfuncs.Cvar_RegisterVariable( &r_weather_wind_y );
+	gEngfuncs.Cvar_RegisterVariable( &r_weather_random_x );
+	gEngfuncs.Cvar_RegisterVariable( &r_weather_random_y );
+	gEngfuncs.Cvar_RegisterVariable( &r_grass );
+	gEngfuncs.Cvar_RegisterVariable( &r_grass_density );
+	gEngfuncs.Cvar_RegisterVariable( &r_grass_distance );
+	gEngfuncs.Cvar_RegisterVariable( &r_grass_wind );
 
 	gEngfuncs.Cvar_RegisterVariable( &gl_extensions );
 	gEngfuncs.Cvar_RegisterVariable( &gl_3point );
