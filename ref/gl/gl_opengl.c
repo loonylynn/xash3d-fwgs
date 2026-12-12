@@ -69,6 +69,20 @@ CVAR_DEFINE_AUTO( r_sunshafts, "1", FCVAR_GLCONFIG, "enable depth-masked screen-
 CVAR_DEFINE_AUTO( r_sunshafts_strength, "0.35", FCVAR_GLCONFIG, "blend strength of the soft-light sunshaft composite (0 to 1)" );
 CVAR_DEFINE_AUTO( r_sunshafts_resolution, "192", FCVAR_GLCONFIG, "vertical pixel resolution of the sunshaft mask and Gaussian blur targets" );
 
+CVAR_DEFINE_AUTO( r_weather, "0", FCVAR_GLCONFIG, "weather mode (0 off, 1 rain, 2 snow)" );
+CVAR_DEFINE_AUTO( r_weather_density, "800", FCVAR_GLCONFIG, "weather particle emission rate per second" );
+CVAR_DEFINE_AUTO( r_weather_distance, "1000", FCVAR_GLCONFIG, "horizontal weather simulation radius in world units" );
+CVAR_DEFINE_AUTO( r_weather_height, "1024", FCVAR_GLCONFIG, "weather particle spawn height above the view origin" );
+CVAR_DEFINE_AUTO( r_weather_wind_x, "0", FCVAR_GLCONFIG, "weather wind velocity along the world X axis" );
+CVAR_DEFINE_AUTO( r_weather_wind_y, "0", FCVAR_GLCONFIG, "weather wind velocity along the world Y axis" );
+CVAR_DEFINE_AUTO( r_weather_random_x, "12", FCVAR_GLCONFIG, "random horizontal weather drift along X" );
+CVAR_DEFINE_AUTO( r_weather_random_y, "12", FCVAR_GLCONFIG, "random horizontal weather drift along Y" );
+
+CVAR_DEFINE_AUTO( r_grass, "1", FCVAR_GLCONFIG, "enable BSP-surface grass" );
+CVAR_DEFINE_AUTO( r_grass_density, "1", FCVAR_GLCONFIG, "grass clump density multiplier" );
+CVAR_DEFINE_AUTO( r_grass_distance, "1400", FCVAR_GLCONFIG, "maximum grass rendering distance" );
+CVAR_DEFINE_AUTO( r_grass_wind, "0.8", FCVAR_GLCONFIG, "grass blade wind animation strength" );
+
 
 gl_globals_t	tr;
 glconfig_t	glConfig;
