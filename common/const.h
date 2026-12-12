@@ -113,6 +113,7 @@
 #define EF_NOINTERP			32	// don't interpolate the next frame
 #define EF_LIGHT			64	// rocket flare glow sprite
 #define EF_NODRAW			128	// don't draw entity
+#define EF_SKYCAMERA		(1U<<22)	// 3D skybox camera entity
 
 
 #define EF_WATERSIDES		(1U<<26)	// Do not remove sides for func_water entity

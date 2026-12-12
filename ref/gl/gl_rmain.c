@@ -403,6 +403,8 @@ void R_ClearScene( void )
 	tr.draw_list->num_solid_entities = 0;
 	tr.draw_list->num_trans_entities = 0;
 	tr.draw_list->num_beam_entities = 0;
+	tr.sky_camera = NULL;
+	tr.ignore_2d_skybox = false;
 
 	// clear the scene befor start new frame
 	if( gEngfuncs.drawFuncs->R_ClearScene != NULL )
@@ -423,6 +425,17 @@ qboolean R_AddEntity( struct cl_entity_s *clent, int type )
 	const qboolean noDraw = FBitSet( clent->curstate.effects, EF_NODRAW );
 	const qboolean zeroBlend =
 		!R_ModelOpaque( clent->curstate.rendermode ) && CL_FxBlend( clent ) <= 0;
+
+	// env_sky is intentionally transparent; collect it before the normal
+	// zero-alpha entity rejection so the camera is still available to render.
+	if( FBitSet( clent->curstate.effects, EF_SKYCAMERA ))
+	{
+		if( noDraw )
+			return false;
+		tr.sky_camera = clent;
+		return true;
+	}
+
 	const qboolean isStudioModel =
 		clent->model && clent->model->type == mod_studio;
 	const qboolean hasFreshRagdollPose =
@@ -1218,22 +1231,25 @@ void R_RenderScene( void )
 
 	R_CheckGLFog();
 	R_DrawWorld();
+	R_GrassDraw();
 
 	gEngfuncs.CL_ExtraUpdate ();	// don't let sound get messed up if going slow
 
 	R_DrawEntitiesOnList();
 
 	R_DrawWaterSurfaces();
+	R_WeatherDraw();
 
 	// Draw the viewmodel after the world and water so the final image pass
 	// includes it together with all other visible 3D elements.
-	if( !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ))
+	if( !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW | RF_DRAW_SKYPORTAL ))
 	{
 		pglDisable( GL_BLEND );	// Trinity Render issues
 		R_DrawViewModel();
 	}
 
-	R_StudioAmbientUpdate();
+	if( !FBitSet( RI.rvp.flags, RF_DRAW_SKYPORTAL ))
+		R_StudioAmbientUpdate();
 	gEngfuncs.CL_ExtraUpdate();
 	GL_CheckForErrors();
 }
@@ -1366,8 +1382,55 @@ void R_RenderFrame( const ref_viewpass_t *rvp )
 	if( !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ))
 		R_RunViewmodelEvents();
 
+	ref_viewpass_t mainRvp = RI.rvp;
 	tr.realframecount++; // right called after viewmodel events
+
+	/*
+	 * Render the env_sky scene first. R_Clear() clears depth/stencil but
+	 * preserves the color buffer, so the ordinary view can then cover the
+	 * remote scene while leaving it visible wherever the main world has sky.
+	 */
+	if( r_allow_3dsky.value && tr.sky_camera &&
+		FBitSet( mainRvp.flags, RF_DRAW_WORLD ) &&
+		!FBitSet( mainRvp.flags, RF_DRAW_CUBEMAP | RF_DRAW_OVERVIEW | RF_ONLY_CLIENTDRAW | RF_DRAW_SKYPORTAL ))
+	{
+		cl_entity_t *skyCamera = tr.sky_camera;
+		ref_viewpass_t skyRvp = mainRvp;
+		const float skyScale = skyCamera->curstate.scale;
+
+		skyRvp.viewentity = 0;
+		if( skyScale > 0.0f )
+		{
+			VectorScale( mainRvp.vieworigin, 1.0f / skyScale, skyRvp.vieworigin );
+			VectorAdd( skyRvp.vieworigin, skyCamera->curstate.origin, skyRvp.vieworigin );
+		}
+		else VectorCopy( skyCamera->curstate.origin, skyRvp.vieworigin );
+
+		for( int i = 0; i < 3; ++i )
+			skyRvp.viewangles[i] = mainRvp.viewangles[i] + skyCamera->curstate.angles[i];
+
+		if( skyCamera->curstate.fuser2 > 0.0f )
+		{
+			float skyFov = skyCamera->curstate.fuser2;
+			if( skyFov < 10.0f ) skyFov = 10.0f;
+			if( skyFov > 120.0f ) skyFov = 120.0f;
+			skyRvp.fov_x = skyFov;
+			const float aspectInv = (float)Q_max( 1, skyRvp.viewport[3] ) /
+				(float)Q_max( 1, skyRvp.viewport[2] );
+			skyRvp.fov_y = atanf( tanf( skyFov * M_PI_F / 360.0f ) * aspectInv ) *
+				( 360.0f / M_PI_F );
+		}
+
+		SetBits( skyRvp.flags, RF_DRAW_SKYPORTAL );
+		tr.ignore_2d_skybox = false;
+		R_SetupRefParams( &skyRvp );
+		R_RenderScene();
+		tr.ignore_2d_skybox = true;
+	}
+
+	R_SetupRefParams( &mainRvp );
 	R_RenderScene();
+	tr.ignore_2d_skybox = false;
 
 	// Apply depth-tested screen-space blur before temporal feedback and 2D drawing.
 	if( !FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW ))

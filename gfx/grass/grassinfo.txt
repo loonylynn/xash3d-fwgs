@@ -1,0 +1,11 @@
+# Automatic grass surface mappings.
+#
+# Format:
+# BSP_TEXTURE_NAME  grass_texture_path_or_dash  density  min_scale  max_scale  seed
+#
+# Texture names are matched exactly against the BSP texture name.
+# Use "-" for the built-in generated grass blade texture.
+# Lines are examples only; add the texture names used by your map.
+#
+# GRASS01  -  3.5  0.65  1.45  5
+# GRASS02  -  3.0  0.60  1.35  8
