@@ -746,6 +746,124 @@ static qboolean GL_EnsureBloomResources( int width, int height )
 	return true;
 }
 
+#if !XASH_GL_STATIC
+static void GL_FreeSunShaftResources( void )
+{
+	GL_FreeRenderTarget( &tr.targets.sunshafts_source );
+	GL_FreeRenderTarget( &tr.targets.sunshafts );
+
+	if( tr.targets.sunshafts_depth_fbo )
+		pglDeleteFramebuffers( 1, &tr.targets.sunshafts_depth_fbo );
+	if( tr.targets.sunshafts_depth )
+		pglDeleteTextures( 1, &tr.targets.sunshafts_depth );
+
+	tr.targets.sunshafts_depth_fbo = 0;
+	tr.targets.sunshafts_depth = 0;
+	tr.targets.sunshafts_depth_width = 0;
+	tr.targets.sunshafts_depth_height = 0;
+	tr.targets.sunshafts_failed = false;
+}
+
+
+static qboolean GL_EnsureSunShaftResources( int screenWidth, int screenHeight,
+	int depthWidth, int depthHeight, int shaftWidth, int shaftHeight )
+{
+	GLint oldFramebuffer = 0;
+
+	if( screenWidth < 1 || screenHeight < 1 || depthWidth < 1 || depthHeight < 1 ||
+		shaftWidth < 1 || shaftHeight < 1 )
+		return false;
+
+	if( !GL_Support( GL_FRAMEBUFFER_OBJECT_EXT ) ||
+		!GL_Support( GL_FRAMEBUFFER_BLIT_EXT ) ||
+		!GL_Support( GL_DEPTH_TEXTURE ) || glConfig.max_teximage_units < 2 )
+	{
+		if( !tr.targets.sunshafts_failed )
+			gEngfuncs.Con_Printf( S_WARN "Sunshafts require framebuffer blits, depth textures and two texture units; disabled\\n" );
+		tr.targets.sunshafts_failed = true;
+		return false;
+	}
+
+	if( tr.targets.sunshafts_failed )
+		return false;
+
+	if( tr.targets.sunshafts_source.fbo &&
+		tr.targets.sunshafts_source.width == screenWidth &&
+		tr.targets.sunshafts_source.height == screenHeight &&
+		tr.targets.sunshafts.fbo &&
+		tr.targets.sunshafts.width == shaftWidth &&
+		tr.targets.sunshafts.height == shaftHeight &&
+		tr.targets.sunshafts_depth_fbo &&
+		tr.targets.sunshafts_depth &&
+		tr.targets.sunshafts_depth_width == depthWidth &&
+		tr.targets.sunshafts_depth_height == depthHeight )
+		return true;
+
+	GL_FreeSunShaftResources();
+
+	if( !GL_CreateRenderTarget( &tr.targets.sunshafts_source,
+		"*fbo_sunshafts_source", screenWidth, screenHeight, 0, RT_COLOR_TEXTURE ) ||
+		!GL_CreateRenderTarget( &tr.targets.sunshafts,
+		"*fbo_sunshafts", shaftWidth, shaftHeight, 0, RT_COLOR_TEXTURE ) )
+	{
+		GL_FreeSunShaftResources();
+		tr.targets.sunshafts_failed = true;
+		gEngfuncs.Con_Printf( S_WARN "Sunshafts: couldn't create color targets; effect disabled until resize or toggle\\n" );
+		return false;
+	}
+
+	pglGetIntegerv( GL_FRAMEBUFFER_BINDING, &oldFramebuffer );
+	pglGenTextures( 1, &tr.targets.sunshafts_depth );
+	if( tr.targets.sunshafts_depth )
+	{
+		GL_SelectTexture( XASH_TEXTURE0 );
+		pglBindTexture( GL_TEXTURE_2D, tr.targets.sunshafts_depth );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+		pglTexImage2D( GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24,
+			depthWidth, depthHeight, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL );
+		pglBindTexture( GL_TEXTURE_2D, 0 );
+		glState.currentTextures[glState.activeTMU] = 0;
+	}
+
+	if( tr.targets.sunshafts_depth )
+	{
+		pglGenFramebuffers( 1, &tr.targets.sunshafts_depth_fbo );
+		if( tr.targets.sunshafts_depth_fbo )
+		{
+			pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.sunshafts_depth_fbo );
+			pglFramebufferTexture2D( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+				GL_TEXTURE_2D, tr.targets.sunshafts_depth, 0 );
+			pglDrawBuffer( GL_NONE );
+			pglReadBuffer( GL_NONE );
+
+			if( pglCheckFramebufferStatus( GL_FRAMEBUFFER ) != GL_FRAMEBUFFER_COMPLETE )
+			{
+				gEngfuncs.Con_Printf( S_WARN "Sunshafts: depth-copy framebuffer is incomplete; effect disabled\\n" );
+				pglDeleteFramebuffers( 1, &tr.targets.sunshafts_depth_fbo );
+				tr.targets.sunshafts_depth_fbo = 0;
+			}
+		}
+	}
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, oldFramebuffer );
+	GL_SelectTexture( XASH_TEXTURE0 );
+
+	if( !tr.targets.sunshafts_depth || !tr.targets.sunshafts_depth_fbo )
+	{
+		GL_FreeSunShaftResources();
+		tr.targets.sunshafts_failed = true;
+		return false;
+	}
+
+	tr.targets.sunshafts_depth_width = depthWidth;
+	tr.targets.sunshafts_depth_height = depthHeight;
+	return true;
+}
+#endif
+
 
 /*
 ================
@@ -757,6 +875,9 @@ deletes all render targets, rendering goes directly to the window afterwards
 void GL_FreeRenderTargets( void )
 {
 	GL_FreeBloomResources();
+#if !XASH_GL_STATIC
+	GL_FreeSunShaftResources();
+#endif
 	GL_FreeFilmGrainResources();
 	GL_FreeClassicDOFResources();
 	GL_FreeTemporalResources();
@@ -842,11 +963,18 @@ void GL_CheckRenderTargets( void )
 	qboolean dofWanted = r_classic_dof.value > 0.0001f;
 	qboolean grainWanted = r_film_grain.value > 0.0001f;
 	qboolean bloomWanted = r_bloom.value > 0.0001f;
-	qboolean wanted = scale != 1.0f || blurWanted || dofWanted || grainWanted || bloomWanted;
+#if !XASH_GL_STATIC
+	qboolean sunshaftsWanted = r_sunshafts.value > 0.0001f;
+#else
+	qboolean sunshaftsWanted = false;
+#endif
+	qboolean wanted = scale != 1.0f || blurWanted || dofWanted || grainWanted || bloomWanted || sunshaftsWanted;
 
 	GL_GetWindowSize( &width, &height );
 	const int bloomHeight = Q_min( height, Q_max( 1, Q_rint( r_bloom_resolution.value * 0.75f )));
 	const int bloomWidth = Q_min( width, Q_max( 1, Q_rint( (float)width * bloomHeight / Q_max( height, 1 ))));
+	const int shaftHeight = Q_min( height, Q_max( 1, Q_rint( r_sunshafts_resolution.value )));
+	const int shaftWidth = Q_min( width, Q_max( 1, Q_rint( (float)width * shaftHeight / Q_max( height, 1 ))));
 
         if( !blurWanted )
 		GL_FreeTemporalResources();
@@ -859,6 +987,10 @@ void GL_CheckRenderTargets( void )
 
 	if( !bloomWanted )
 		GL_FreeBloomResources();
+#if !XASH_GL_STATIC
+	if( !sunshaftsWanted )
+		GL_FreeSunShaftResources();
+#endif
 
 	if( FBitSet( r_scene_scale.flags, FCVAR_CHANGED ))
 	{
@@ -891,6 +1023,10 @@ void GL_CheckRenderTargets( void )
 			GL_EnsureFilmGrainSource( width, height );
 		if( bloomWanted )
 			GL_EnsureBloomResources( bloomWidth, bloomHeight );
+#if !XASH_GL_STATIC
+		if( sunshaftsWanted )
+			GL_EnsureSunShaftResources( width, height, scene_width, scene_height, shaftWidth, shaftHeight );
+#endif
 
 		pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
 		glState.sceneTargetDrawn = false;
@@ -930,6 +1066,10 @@ void GL_CheckRenderTargets( void )
 		GL_EnsureFilmGrainSource( width, height );
 	if( bloomWanted )
 		GL_EnsureBloomResources( bloomWidth, bloomHeight );
+#if !XASH_GL_STATIC
+	if( sunshaftsWanted )
+		GL_EnsureSunShaftResources( width, height, scene_width, scene_height, shaftWidth, shaftHeight );
+#endif
 	gEngfuncs.Con_Reportf( "%s: scene %dx%d (%dx MSAA), screen %dx%d\n", __func__, scene_width, scene_height, samples, width, height );
 
 	pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.screen.fbo );
