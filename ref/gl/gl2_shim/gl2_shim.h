@@ -25,5 +25,6 @@ void GL2_ShimEndFrame( void );
 void GL2_SetFogParamsEx( float maxDensity, int radial, int extended );
 qboolean GL2_SetFilmGrainEffect( qboolean enabled, float strength, float softness, float frame );
 qboolean GL2_SetBloomEffect( qboolean enabled, float threshold, float extract, float offsetX, float offsetY );
+qboolean GL2_SetHDREffect( qboolean enabled, int stage, GLuint auxiliaryTexture, float offsetX, float offsetY, float deltaTime, float exposureKey, float exposureBias, float exposureMin, float exposureMax, float adaptDark, float adaptBright, qboolean adaptation );
 qboolean GL2_SetSunShaftEffect( qboolean enabled, GLuint auxiliaryTexture, int stage, const float sunOrigin[3], const float sunColor[3], float strength, float farClip, float blurOffsetX, float blurOffsetY );
 qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float nearMatrix[16], const float farMatrix[16], const float viewOrigin[3], const float viewForward[3], float splitDistance, float blendDistance, float strength, float bias, float filterRadius, int atlasSize );

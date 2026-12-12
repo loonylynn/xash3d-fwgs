@@ -1432,6 +1432,10 @@ void R_RenderFrame( const ref_viewpass_t *rvp )
 	R_RenderScene();
 	tr.ignore_2d_skybox = false;
 
+	// Resolve and tone-map the composed scene before the remaining LDR post-effects.
+	if( !FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW | RF_DRAW_OVERVIEW ))
+		GL_BindScreenTarget();
+
 	// Apply depth-tested screen-space blur before temporal feedback and 2D drawing.
 	if( !FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW ))
 		GL_ApplyClassicDOF();

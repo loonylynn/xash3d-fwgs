@@ -60,6 +60,7 @@ enum gl2wrap_flag_e
 	GL2_FLAG_BLOOM,                     // 256
 	GL2_FLAG_SHADOW_MAP,			// 512
 	GL2_FLAG_SUN_SHAFTS,			// 1024
+	GL2_FLAG_HDR,				// 2048
 	GL2_FLAG_MAX
 };
 
@@ -98,6 +99,9 @@ typedef struct
 	GLint uSunStrength;
 	GLint uSunFarClip;
 	GLint uSunBlurOffset;
+	GLint uHDRAux, uHDRStage, uHDROffset, uHDRDeltaTime;
+	GLint uHDRKey, uHDRBias, uHDRMin, uHDRMax;
+	GLint uHDRAdaptDark, uHDRAdaptBright, uHDRAdaptation;
 	GLint ufog;
 	GLint ufogparams;
 	GLint uMVP;
@@ -156,6 +160,13 @@ static struct
 	GLfloat sun_strength;
 	GLfloat sun_far_clip;
 	GLfloat sun_blur_offset[2];
+	qboolean hdr;
+	GLfloat hdr_stage, hdr_offset[2], hdr_delta_time, hdr_key, hdr_bias;
+	GLfloat hdr_min, hdr_max, hdr_adapt_dark, hdr_adapt_bright, hdr_adaptation;
+	GLuint hdr_previous_binding_2d;
+	GLint hdr_previous_texture, hdr_previous_texture_index;
+	GLuint hdr_previous_target;
+	qboolean hdr_binding_saved;
 	GLuint sun_previous_binding_2d;
 	GLint sun_previous_texture;
 	GLint sun_previous_texture_index;
@@ -227,6 +238,7 @@ static const char *gl2wrap_flag_name[GL2_FLAG_MAX] =
 	"FEAT_BLOOM",
 	"FEAT_SHADOW_MAP",
 	"FEAT_SUN_SHAFTS",
+	"FEAT_HDR",
 };
 
 static const char *gl2wrap_attr_name[GL2_ATTR_MAX] =
@@ -464,6 +476,17 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	prog->uSunStrength = pglGetUniformLocationARB( glprog, "uSunStrength" );
 	prog->uSunFarClip = pglGetUniformLocationARB( glprog, "uSunFarClip" );
 	prog->uSunBlurOffset = pglGetUniformLocationARB( glprog, "uSunBlurOffset" );
+	prog->uHDRAux = pglGetUniformLocationARB( glprog, "uHDRAux" );
+	prog->uHDRStage = pglGetUniformLocationARB( glprog, "uHDRStage" );
+	prog->uHDROffset = pglGetUniformLocationARB( glprog, "uHDROffset" );
+	prog->uHDRDeltaTime = pglGetUniformLocationARB( glprog, "uHDRDeltaTime" );
+	prog->uHDRKey = pglGetUniformLocationARB( glprog, "uHDRKey" );
+	prog->uHDRBias = pglGetUniformLocationARB( glprog, "uHDRBias" );
+	prog->uHDRMin = pglGetUniformLocationARB( glprog, "uHDRMin" );
+	prog->uHDRMax = pglGetUniformLocationARB( glprog, "uHDRMax" );
+	prog->uHDRAdaptDark = pglGetUniformLocationARB( glprog, "uHDRAdaptDark" );
+	prog->uHDRAdaptBright = pglGetUniformLocationARB( glprog, "uHDRAdaptBright" );
+	prog->uHDRAdaptation = pglGetUniformLocationARB( glprog, "uHDRAdaptation" );
 	prog->ufog   = pglGetUniformLocationARB( glprog, "uFog" );
 	prog->ufogparams = pglGetUniformLocationARB( glprog, "uFogParams" );
 	prog->uMVP   = pglGetUniformLocationARB( glprog, "uMVP" );
@@ -503,6 +526,8 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 		pglUniform1iARB( prog->uShadowMap, 2 );
 	if( FBitSet( prog->flags, BIT( GL2_FLAG_SUN_SHAFTS )) && prog->uSunAux >= 0 )
 		pglUniform1iARB( prog->uSunAux, 1 );
+	if( FBitSet( prog->flags, BIT( GL2_FLAG_HDR )) && prog->uHDRAux >= 0 )
+		pglUniform1iARB( prog->uHDRAux, 1 );
 	if( gl2wrap.cur_prog )
 		pglUseProgramObjectARB( gl2wrap.cur_prog->glprog );
 	prog->glprog = glprog;
@@ -608,6 +633,20 @@ static gl2wrap_prog_t *GL2_SetProg( const GLuint flags )
 				pglUniform2fARB( prog->uShadowTexelSize, gl2wrap.shadow_map_texel_size[0], gl2wrap.shadow_map_texel_size[1] );
 			if( prog->uShadowFilterRadius >= 0 )
 				pglUniform1fARB( prog->uShadowFilterRadius, gl2wrap.shadow_map_filter_radius );
+		}
+
+		if( FBitSet( prog->flags, BIT( GL2_FLAG_HDR )))
+		{
+			if( prog->uHDRStage >= 0 ) pglUniform1fARB( prog->uHDRStage, gl2wrap.hdr_stage );
+			if( prog->uHDROffset >= 0 ) pglUniform2fvARB( prog->uHDROffset, 1, gl2wrap.hdr_offset );
+			if( prog->uHDRDeltaTime >= 0 ) pglUniform1fARB( prog->uHDRDeltaTime, gl2wrap.hdr_delta_time );
+			if( prog->uHDRKey >= 0 ) pglUniform1fARB( prog->uHDRKey, gl2wrap.hdr_key );
+			if( prog->uHDRBias >= 0 ) pglUniform1fARB( prog->uHDRBias, gl2wrap.hdr_bias );
+			if( prog->uHDRMin >= 0 ) pglUniform1fARB( prog->uHDRMin, gl2wrap.hdr_min );
+			if( prog->uHDRMax >= 0 ) pglUniform1fARB( prog->uHDRMax, gl2wrap.hdr_max );
+			if( prog->uHDRAdaptDark >= 0 ) pglUniform1fARB( prog->uHDRAdaptDark, gl2wrap.hdr_adapt_dark );
+			if( prog->uHDRAdaptBright >= 0 ) pglUniform1fARB( prog->uHDRAdaptBright, gl2wrap.hdr_adapt_bright );
+			if( prog->uHDRAdaptation >= 0 ) pglUniform1fARB( prog->uHDRAdaptation, gl2wrap.hdr_adaptation );
 		}
 
 		GL2_UpdateMVP( prog );
@@ -1021,6 +1060,8 @@ static void APIENTRY GL2_Begin( GLenum prim )
 		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_BLOOM ));
 	if( gl2wrap.shadow_map )
 		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_SHADOW_MAP ));
+	if( gl2wrap.hdr )
+		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_HDR ));
 }
 
 /*
@@ -1085,6 +1126,8 @@ static void GL2_FlushPrims( void )
 		SetBits( flags, BIT( GL2_FLAG_SHADOW_MAP ));
 	if( gl2wrap.sun_shafts )
 		SetBits( flags, BIT( GL2_FLAG_SUN_SHAFTS ));
+	if( gl2wrap.hdr )
+		SetBits( flags, BIT( GL2_FLAG_HDR ));
 
 	// disable all vertex attrib pointers
 	if( !gl2wrap_config.vao_mandatory )
@@ -1272,6 +1315,83 @@ texture. The previous unit-1 binding and renderer cache are restored when
 the final stage is disabled.
 ================
 */
+/*
+PrimeXT-style GPU-only HDR stages. Stage 0 extracts weighted log luminance,
+stage 1 downsamples the luminance image, stage 2 updates exposure history,
+and stage 3 tone-maps the FP16 scene into the LDR screen target.
+*/
+qboolean GL2_SetHDREffect( qboolean enabled, int stage, GLuint auxiliaryTexture,
+	float offsetX, float offsetY, float deltaTime, float exposureKey,
+	float exposureBias, float exposureMin, float exposureMax,
+	float adaptDark, float adaptBright, qboolean adaptation )
+{
+	if( !gl2wrap_init )
+		return false;
+
+	GL2_FlushPrims();
+
+	if( enabled )
+	{
+		const qboolean needsAuxiliary = ( stage == 2 || stage == 3 );
+		if( stage < 0 || stage > 3 ||
+			( needsAuxiliary && ( !auxiliaryTexture || glConfig.max_teximage_units < 2 )) ||
+			!GL2_GetProg( BIT( GL2_ATTR_POS ) | BIT( GL2_ATTR_TEXCOORD0 ) | BIT( GL2_FLAG_HDR )))
+			return false;
+
+		gl2wrap.hdr = true;
+		gl2wrap.hdr_stage = (GLfloat)stage;
+		gl2wrap.hdr_offset[0] = offsetX;
+		gl2wrap.hdr_offset[1] = offsetY;
+		gl2wrap.hdr_delta_time = bound( 0.0f, deltaTime, 0.25f );
+		gl2wrap.hdr_key = bound( 0.01f, exposureKey, 8.0f );
+		gl2wrap.hdr_bias = bound( 0.01f, exposureBias, 8.0f );
+		gl2wrap.hdr_min = bound( 0.001f, exposureMin, 4.0f );
+		gl2wrap.hdr_max = bound( gl2wrap.hdr_min, exposureMax, 8.0f );
+		gl2wrap.hdr_adapt_dark = bound( 0.01f, adaptDark, 8.0f );
+		gl2wrap.hdr_adapt_bright = bound( 0.01f, adaptBright, 8.0f );
+		gl2wrap.hdr_adaptation = adaptation ? 1.0f : 0.0f;
+
+		if( needsAuxiliary )
+		{
+			const int previousTMU = glState.activeTMU;
+			GL_SelectTexture( XASH_TEXTURE0 + 1 );
+			if( !gl2wrap.hdr_binding_saved )
+			{
+				GLint previousBinding = 0;
+				pglGetIntegerv( GL_TEXTURE_BINDING_2D, &previousBinding );
+				gl2wrap.hdr_previous_binding_2d = previousBinding;
+				gl2wrap.hdr_previous_texture = glState.currentTextures[1];
+				gl2wrap.hdr_previous_texture_index = glState.currentTexturesIndex[1];
+				gl2wrap.hdr_previous_target = glState.currentTextureTargets[1];
+				gl2wrap.hdr_binding_saved = true;
+			}
+			pglBindTexture( GL_TEXTURE_2D, auxiliaryTexture );
+			glState.currentTextures[1] = 0;
+			glState.currentTexturesIndex[1] = 0;
+			glState.currentTextureTargets[1] = GL_TEXTURE_2D;
+			GL_SelectTexture( XASH_TEXTURE0 + previousTMU );
+		}
+	}
+	else
+	{
+		gl2wrap.hdr = false;
+		if( glConfig.max_teximage_units >= 2 && gl2wrap.hdr_binding_saved )
+		{
+			const int previousTMU = glState.activeTMU;
+			GL_SelectTexture( XASH_TEXTURE0 + 1 );
+			pglBindTexture( GL_TEXTURE_2D, gl2wrap.hdr_previous_binding_2d );
+			glState.currentTextures[1] = gl2wrap.hdr_previous_texture;
+			glState.currentTexturesIndex[1] = gl2wrap.hdr_previous_texture_index;
+			glState.currentTextureTargets[1] = gl2wrap.hdr_previous_target;
+			gl2wrap.hdr_binding_saved = false;
+			GL_SelectTexture( XASH_TEXTURE0 + previousTMU );
+		}
+	}
+
+	return true;
+}
+
+
 qboolean GL2_SetSunShaftEffect( qboolean enabled, GLuint auxiliaryTexture, int stage,
 	const float sunOrigin[3], const float sunColor[3], float strength, float farClip,
 	float blurOffsetX, float blurOffsetY )

@@ -95,6 +95,11 @@ static GLint s_filmGrainLocScene = -1;
 #endif
 
 static void GL_FreeTemporalProgram( void );
+static void GL_FreeHDRResources( void );
+#if !XASH_GL_STATIC
+static qboolean GL_EnsureHDRResources( int width, int height );
+static qboolean GL_RenderHDRToScreen( void );
+#endif
 static void GL_FreeTemporalResources( void );
 static void GL_FreeClassicDOFResources( void );
 static void GL_FreeFilmGrainResources( void );
@@ -106,6 +111,7 @@ static void GL_FreeBloomProgram( void );
 static qboolean GL_EnsureClassicDOFSource( int width, int height );
 static qboolean GL_EnsureFilmGrainSource( int width, int height );
 static void GL_TemporalDebugDrainErrors( const char *stage, unsigned int stageBit );
+static void GL_DrawTargetQuad( const gl_rendertarget_t *rt, int x, int y, int width, int height, GLint filter, float alpha );
 
 static void GL_FreeRenderTarget( gl_rendertarget_t *target )
 {
@@ -191,12 +197,16 @@ static qboolean GL_CreateRenderTarget( gl_rendertarget_t *rt, const char *name, 
 
 	if( !FBitSet( flags, RT_COLOR_TEXTURE ))
 	{
-		rt->color = GL_CreateRenderbuffer( GL_RGBA8, width, height, samples );
+		GLenum colorFormat = FBitSet( flags, RT_FLOAT_COLOR ) ? GL_RGBA16F_ARB : GL_RGBA8;
+		rt->color = GL_CreateRenderbuffer( colorFormat, width, height, samples );
 		pglFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rt->color );
 	}
 	else
 	{
-		rt->texnum = GL_CreateTexture( name, width, height, NULL, TF_NOMIPMAP|TF_CLAMP|TF_HAS_ALPHA );
+		int textureFlags = TF_NOMIPMAP|TF_CLAMP|TF_HAS_ALPHA;
+		if( FBitSet( flags, RT_FLOAT_COLOR ))
+			SetBits( textureFlags, TF_ARB_16BIT|TF_ARB_FLOAT );
+		rt->texnum = GL_CreateTexture( name, width, height, NULL, textureFlags );
 		if( !rt->texnum )
 		{
 			gEngfuncs.Con_Printf( S_ERROR "%s: can't create %dx%d color texture for %s\n", __func__, width, height, name );
@@ -245,6 +255,200 @@ static qboolean GL_CreateRenderTarget( gl_rendertarget_t *rt, const char *name, 
 	return true;
 }
 
+
+static void GL_HDRClearExposure( const gl_rendertarget_t *target )
+{
+	GLint oldFramebuffer = 0;
+	GLint oldViewport[4];
+	GLfloat oldClearColor[4];
+	GLboolean oldColorMask[4];
+	GLboolean oldScissor = pglIsEnabled( GL_SCISSOR_TEST );
+
+	pglGetIntegerv( GL_FRAMEBUFFER_BINDING, &oldFramebuffer );
+	pglGetIntegerv( GL_VIEWPORT, oldViewport );
+	pglGetFloatv( GL_COLOR_CLEAR_VALUE, oldClearColor );
+	pglGetBooleanv( GL_COLOR_WRITEMASK, oldColorMask );
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, target->fbo );
+	pglViewport( 0, 0, 1, 1 );
+	pglDisable( GL_SCISSOR_TEST );
+	pglColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+	pglClearColor( 1.0f, 1.0f, 1.0f, 1.0f );
+	pglClear( GL_COLOR_BUFFER_BIT );
+
+	pglClearColor( oldClearColor[0], oldClearColor[1], oldClearColor[2], oldClearColor[3] );
+	pglColorMask( oldColorMask[0], oldColorMask[1], oldColorMask[2], oldColorMask[3] );
+	if( oldScissor ) pglEnable( GL_SCISSOR_TEST );
+	else pglDisable( GL_SCISSOR_TEST );
+	pglViewport( oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3] );
+	pglBindFramebuffer( GL_FRAMEBUFFER, oldFramebuffer );
+}
+
+static void GL_FreeHDRResources( void )
+{
+	for( int i = 0; i < MAX_HDR_LUMINANCE_LEVELS; ++i )
+		GL_FreeRenderTarget( &tr.targets.hdr_luminance[i] );
+
+	GL_FreeRenderTarget( &tr.targets.hdr_exposure[0] );
+	GL_FreeRenderTarget( &tr.targets.hdr_exposure[1] );
+
+	tr.targets.hdr_luminance_count = 0;
+	tr.targets.hdr_exposure_index = 0;
+	tr.targets.hdr_active = false;
+}
+
+#if !XASH_GL_STATIC
+static qboolean GL_EnsureHDRResources( int width, int height )
+{
+	int levelWidth = Q_max( 1, width / 8 );
+	int levelHeight = Q_max( 1, height / 8 );
+	char targetName[64];
+
+	if( width < 1 || height < 1 )
+		return false;
+
+	GL_FreeHDRResources();
+
+	while( tr.targets.hdr_luminance_count < MAX_HDR_LUMINANCE_LEVELS )
+	{
+		const int level = tr.targets.hdr_luminance_count;
+		Q_snprintf( targetName, sizeof( targetName ), "*fbo_hdr_luminance_%d", level );
+		if( !GL_CreateRenderTarget( &tr.targets.hdr_luminance[level], targetName,
+			levelWidth, levelHeight, 0, (rt_flags_t)( RT_COLOR_TEXTURE | RT_FLOAT_COLOR )))
+			goto fail;
+
+		++tr.targets.hdr_luminance_count;
+		if( levelWidth == 1 && levelHeight == 1 )
+			break;
+
+		levelWidth = Q_max( 1, ( levelWidth + 1 ) / 2 );
+		levelHeight = Q_max( 1, ( levelHeight + 1 ) / 2 );
+	}
+
+	if( tr.targets.hdr_luminance_count < 1 ||
+		tr.targets.hdr_luminance[tr.targets.hdr_luminance_count - 1].width != 1 ||
+		tr.targets.hdr_luminance[tr.targets.hdr_luminance_count - 1].height != 1 )
+		goto fail;
+
+	for( int i = 0; i < 2; ++i )
+	{
+		Q_snprintf( targetName, sizeof( targetName ), "*fbo_hdr_exposure_%d", i );
+		if( !GL_CreateRenderTarget( &tr.targets.hdr_exposure[i], targetName,
+			1, 1, 0, (rt_flags_t)( RT_COLOR_TEXTURE | RT_FLOAT_COLOR )))
+			goto fail;
+		GL_HDRClearExposure( &tr.targets.hdr_exposure[i] );
+	}
+
+	tr.targets.hdr_exposure_index = 0;
+	tr.targets.hdr_active = true;
+	return true;
+
+fail:
+	GL_FreeHDRResources();
+	return false;
+}
+
+static GLuint GL_HDRTextureObject( const gl_rendertarget_t *target )
+{
+	gl_texture_t *texture = target && target->texnum ? R_GetTexture( target->texnum ) : NULL;
+	return texture ? texture->texnum : 0;
+}
+
+static qboolean GL_RenderHDRToScreen( void )
+{
+	const gl_rendertarget_t *scene = &tr.targets.scene;
+	const gl_rendertarget_t *screen = &tr.targets.screen;
+	const GLint filter = gl_fbo_nearest.value ? GL_NEAREST : GL_LINEAR;
+
+	if( !tr.targets.hdr_active || tr.targets.hdr_failed ||
+		tr.targets.hdr_luminance_count < 1 ||
+		!tr.targets.hdr_exposure[0].fbo || !tr.targets.hdr_exposure[1].fbo )
+		return false;
+
+	// Stage 0: extract weighted luminance from the FP16 scene into a reduced
+	// resolution floating-point target. Stage 1 then reduces to a 1x1 average.
+	gl_rendertarget_t *firstLevel = &tr.targets.hdr_luminance[0];
+	pglBindFramebuffer( GL_FRAMEBUFFER, firstLevel->fbo );
+	if( !GL2_SetHDREffect( true, 0, 0,
+		1.0f / (float)Q_max( scene->width, 1 ),
+		1.0f / (float)Q_max( scene->height, 1 ),
+		(float)tr.frametime, r_hdr_key.value, r_hdr_exposure_bias.value,
+		r_hdr_exposure_min.value, r_hdr_exposure_max.value,
+		r_hdr_adapt_dark.value, r_hdr_adapt_bright.value,
+		r_hdr_adaptation.value > 0.0f ))
+		return false;
+	GL_DrawTargetQuad( scene, 0, 0, firstLevel->width, firstLevel->height, GL_LINEAR, 1.0f );
+	GL2_SetHDREffect( false, 0, 0, 0, 0, 0, 1, 1, 0.01f, 1, 0.6f, 1.6f, false );
+
+	for( int i = 1; i < tr.targets.hdr_luminance_count; ++i )
+	{
+		const gl_rendertarget_t *source = &tr.targets.hdr_luminance[i - 1];
+		gl_rendertarget_t *destination = &tr.targets.hdr_luminance[i];
+
+		pglBindFramebuffer( GL_FRAMEBUFFER, destination->fbo );
+		if( !GL2_SetHDREffect( true, 1, 0,
+			1.0f / (float)Q_max( source->width, 1 ),
+			1.0f / (float)Q_max( source->height, 1 ),
+			(float)tr.frametime, r_hdr_key.value, r_hdr_exposure_bias.value,
+			r_hdr_exposure_min.value, r_hdr_exposure_max.value,
+			r_hdr_adapt_dark.value, r_hdr_adapt_bright.value,
+			r_hdr_adaptation.value > 0.0f ))
+		{
+			pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+			return false;
+		}
+		GL_DrawTargetQuad( source, 0, 0, destination->width, destination->height, GL_LINEAR, 1.0f );
+		GL2_SetHDREffect( false, 0, 0, 0, 0, 0, 1, 1, 0.01f, 1, 0.6f, 1.6f, false );
+	}
+
+	// Adapt exposure from the previous frame using PrimeXT's EV100 calculation
+	// and asymmetric dark/bright transition speeds.
+	const int previousIndex = tr.targets.hdr_exposure_index;
+	const int nextIndex = 1 - previousIndex;
+	const gl_rendertarget_t *lastLuminance = &tr.targets.hdr_luminance[tr.targets.hdr_luminance_count - 1];
+	const GLuint previousExposure = GL_HDRTextureObject( &tr.targets.hdr_exposure[previousIndex] );
+	if( !previousExposure )
+	{
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+		return false;
+	}
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.hdr_exposure[nextIndex].fbo );
+	if( !GL2_SetHDREffect( true, 2, previousExposure, 0, 0,
+		(float)tr.frametime, r_hdr_key.value, r_hdr_exposure_bias.value,
+		r_hdr_exposure_min.value, r_hdr_exposure_max.value,
+		r_hdr_adapt_dark.value, r_hdr_adapt_bright.value,
+		r_hdr_adaptation.value > 0.0f ))
+	{
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+		return false;
+	}
+	GL_DrawTargetQuad( lastLuminance, 0, 0, 1, 1, GL_NEAREST, 1.0f );
+	GL2_SetHDREffect( false, 0, 0, 0, 0, 0, 1, 1, 0.01f, 1, 0.6f, 1.6f, false );
+	tr.targets.hdr_exposure_index = nextIndex;
+
+	// Stage 3: tone-map the HDR scene to the ordinary 8-bit screen target.
+	const GLuint currentExposure = GL_HDRTextureObject( &tr.targets.hdr_exposure[nextIndex] );
+	if( !currentExposure )
+	{
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+		return false;
+	}
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	if( !GL2_SetHDREffect( true, 3, currentExposure, 0, 0,
+		(float)tr.frametime, r_hdr_key.value, r_hdr_exposure_bias.value,
+		r_hdr_exposure_min.value, r_hdr_exposure_max.value,
+		r_hdr_adapt_dark.value, r_hdr_adapt_bright.value,
+		r_hdr_adaptation.value > 0.0f ))
+		return false;
+
+	GL_DrawTargetQuad( scene, 0, 0, screen->width, screen->height, filter, 1.0f );
+	GL2_SetHDREffect( false, 0, 0, 0, 0, 0, 1, 1, 0.01f, 1, 0.6f, 1.6f, false );
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	return true;
+}
+#endif
 
 
 static qboolean GL_EnsureShadowMap( int size )
@@ -887,6 +1091,7 @@ void GL_FreeRenderTargets( void )
 	GL_FreeFilmGrainResources();
 	GL_FreeClassicDOFResources();
 	GL_FreeTemporalResources();
+	GL_FreeHDRResources();
 	GL_FreeRenderTarget( &tr.targets.msaa );
 	GL_FreeRenderTarget( &tr.targets.scene );
 	GL_FreeRenderTarget( &tr.targets.screen );
@@ -970,11 +1175,27 @@ void GL_CheckRenderTargets( void )
 	qboolean grainWanted = r_film_grain.value > 0.0001f;
 	qboolean bloomWanted = r_bloom.value > 0.0001f;
 #if !XASH_GL_STATIC
+	if( FBitSet( gl_hdr.flags, FCVAR_CHANGED ))
+	{
+		ClearBits( gl_hdr.flags, FCVAR_CHANGED );
+		tr.targets.hdr_failed = false;
+	}
+	qboolean hdrWanted = gl_hdr.value > 0.0001f && !tr.targets.hdr_failed;
+	if( hdrWanted && ( !GL_Support( GL_FRAMEBUFFER_OBJECT_EXT ) ||
+		!GL_Support( GL_ARB_TEXTURE_FLOAT_EXT ) ||
+		!GL_Support( GL_SHADER_OBJECTS_EXT ) ||
+		!GL_Support( GL_SHADER_GLSL100_EXT ) || glConfig.max_teximage_units < 2 ))
+	{
+		gEngfuncs.Con_Printf( S_WARN "HDR requires framebuffer objects, floating-point textures, GLSL shaders and two texture units; using LDR rendering\n" );
+		tr.targets.hdr_failed = true;
+		hdrWanted = false;
+	}
 	qboolean sunshaftsWanted = r_sunshafts.value > 0.0001f && r_sunshafts_strength.value > 0.0001f;
 #else
+	qboolean hdrWanted = false;
 	qboolean sunshaftsWanted = false;
 #endif
-	qboolean wanted = scale != 1.0f || blurWanted || dofWanted || grainWanted || bloomWanted || sunshaftsWanted;
+	qboolean wanted = scale != 1.0f || blurWanted || dofWanted || grainWanted || bloomWanted || sunshaftsWanted || hdrWanted;
 
 	GL_GetWindowSize( &width, &height );
 	const int bloomHeight = Q_min( height, Q_max( 1, Q_rint( r_bloom_resolution.value * 0.75f )));
@@ -1019,7 +1240,8 @@ void GL_CheckRenderTargets( void )
 
 	if( GL_RenderTargetsActive( ) && tr.targets.scene.width == scene_width && tr.targets.scene.height == scene_height
 		&& tr.targets.screen.width == width && tr.targets.screen.height == height
-		&& tr.targets.msaa.samples == samples )
+		&& tr.targets.msaa.samples == samples
+		&& tr.targets.hdr_active == hdrWanted )
 	{
 	        if( blurWanted )
 	        	GL_EnsureTemporalHistory( width, height );
@@ -1044,25 +1266,70 @@ void GL_CheckRenderTargets( void )
 	if( tr.targets.failed )
 		return;
 
-	if( samples && !GL_CreateRenderTarget( &tr.targets.msaa, "*fbo_msaa", scene_width, scene_height, samples, RT_DEPTH ))
+
+	rt_flags_t msaa_flags = RT_DEPTH;
+	if( hdrWanted )
+		SetBits( msaa_flags, RT_FLOAT_COLOR );
+	if( samples && !GL_CreateRenderTarget( &tr.targets.msaa, "*fbo_msaa", scene_width, scene_height, samples, msaa_flags ))
 	{
 		gEngfuncs.Con_Printf( S_WARN "r_scene_scale: can't create %dx multisampled render target, continuing without\n", samples );
 		samples = 0;
 	}
 
 	rt_flags_t scene_flags = RT_COLOR_TEXTURE;
-
+	if( hdrWanted )
+		SetBits( scene_flags, RT_FLOAT_COLOR );
 	if( !samples )
 		SetBits( scene_flags, RT_DEPTH );
 
-	if( !GL_CreateRenderTarget( &tr.targets.scene, "*fbo_scene", scene_width, scene_height, 0, scene_flags )
-		|| !GL_CreateRenderTarget( &tr.targets.screen, "*fbo_screen", width, height, 0, RT_COLOR_TEXTURE|RT_DEPTH ))
+	if( !GL_CreateRenderTarget( &tr.targets.scene, "*fbo_scene", scene_width, scene_height, 0, scene_flags ))
+	{
+		if( hdrWanted )
+		{
+			// Some drivers expose float textures but reject the selected FP16
+			// framebuffer format. Fall back cleanly to the normal RGBA8 scene.
+			tr.targets.hdr_failed = true;
+			hdrWanted = false;
+			GL_FreeRenderTarget( &tr.targets.msaa );
+			samples = 0;
+			scene_flags = (rt_flags_t)( RT_COLOR_TEXTURE | RT_DEPTH );
+		}
+		if( !GL_CreateRenderTarget( &tr.targets.scene, "*fbo_scene", scene_width, scene_height, 0, scene_flags ))
+		{
+			GL_FreeRenderTargets();
+			tr.targets.failed = true;
+			gEngfuncs.Con_Printf( S_ERROR "r_scene_scale: can't create scene target, rendering directly to the window\n" );
+			return;
+		}
+	}
+
+	if( !GL_CreateRenderTarget( &tr.targets.screen, "*fbo_screen", width, height, 0, RT_COLOR_TEXTURE|RT_DEPTH ))
 	{
 		GL_FreeRenderTargets();
 		tr.targets.failed = true;
-		gEngfuncs.Con_Printf( S_ERROR "r_scene_scale: can't create render targets, rendering directly to the window\n" );
+		gEngfuncs.Con_Printf( S_ERROR "r_scene_scale: can't create screen target, rendering directly to the window\n" );
 		return;
 	}
+
+#if !XASH_GL_STATIC
+	if( hdrWanted && !GL_EnsureHDRResources( scene_width, scene_height ))
+	{
+		gEngfuncs.Con_Printf( S_WARN "HDR: couldn't create FP16 luminance/exposure targets; using LDR rendering\n" );
+		tr.targets.hdr_failed = true;
+		GL_FreeHDRResources();
+		GL_FreeRenderTarget( &tr.targets.msaa );
+		GL_FreeRenderTarget( &tr.targets.scene );
+		samples = 0;
+		if( !GL_CreateRenderTarget( &tr.targets.scene, "*fbo_scene", scene_width, scene_height, 0,
+			(rt_flags_t)( RT_COLOR_TEXTURE | RT_DEPTH )))
+		{
+			GL_FreeRenderTargets();
+			tr.targets.failed = true;
+			gEngfuncs.Con_Printf( S_ERROR "HDR fallback: couldn't recreate the LDR scene target\n" );
+			return;
+		}
+	}
+#endif
 
 	if( blurWanted )
 		GL_EnsureTemporalHistory( width, height );
@@ -1925,14 +2192,35 @@ void GL_BindScreenTarget( void )
 		if( tr.targets.msaa.fbo )
 			GL_BlitTarget( &tr.targets.msaa, tr.targets.scene.fbo, 0, 0, tr.targets.scene.width, tr.targets.scene.height, GL_NEAREST );
 
-		if( GL_Support( GL_FRAMEBUFFER_BLIT_EXT ))
+		qboolean hdrResolved = false;
+#if !XASH_GL_STATIC
+		if( tr.targets.hdr_active && !tr.targets.hdr_failed &&
+			!FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW | RF_DRAW_OVERVIEW ))
 		{
-			GL_BlitTarget( &tr.targets.scene, screen->fbo, 0, 0, screen->width, screen->height, filter );
+			hdrResolved = GL_RenderHDRToScreen();
+			if( !hdrResolved )
+			{
+				tr.targets.hdr_failed = true;
+				gEngfuncs.Con_Printf( S_WARN "HDR: tone-map shader failed; disabling HDR and rebuilding in LDR\n" );
+			}
 		}
-		else
+#endif
+		if( !hdrResolved )
 		{
-			pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
-			GL_DrawTargetQuad( &tr.targets.scene, 0, 0, screen->width, screen->height, filter, 1.0f );
+			if( tr.targets.hdr_active )
+			{
+				pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+				GL_DrawTargetQuad( &tr.targets.scene, 0, 0, screen->width, screen->height, filter, 1.0f );
+			}
+			else if( GL_Support( GL_FRAMEBUFFER_BLIT_EXT ))
+			{
+				GL_BlitTarget( &tr.targets.scene, screen->fbo, 0, 0, screen->width, screen->height, filter );
+			}
+			else
+			{
+				pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+				GL_DrawTargetQuad( &tr.targets.scene, 0, 0, screen->width, screen->height, filter, 1.0f );
+			}
 		}
 
 		glState.sceneTargetDrawn = false;
