@@ -42,6 +42,8 @@ static weather_particle_t weather_particles[WEATHER_MAX_PARTICLES];
 static int weather_particle_count;
 static int weather_active_count;
 static int weather_mode = -1;
+static model_t *weather_world;
+static char weather_world_name[64];
 static int weather_rain_texture;
 static int weather_snow_texture;
 static float weather_emission;
@@ -178,6 +180,14 @@ static void Weather_Update( void )
 	float density, height, speed;
 	int desired;
 
+	if( tr.worldmodel && (weather_world != tr.worldmodel ||
+		Q_strcmp( weather_world_name, tr.worldmodel->name )))
+	{
+		R_WeatherReset();
+		weather_world = tr.worldmodel;
+		Q_strncpy( weather_world_name, tr.worldmodel->name, sizeof( weather_world_name ));
+	}
+
 	if( mode < 1 || mode > 2 )
 	{
 		if( weather_mode != 0 )
@@ -275,12 +285,10 @@ static void Weather_DrawParticle( const weather_particle_t *particle, qboolean s
 	VectorSubtract( particle->origin, side, p3 );
 	VectorSubtract( p3, up, p3 );
 
-	pglBegin( GL_QUADS );
-		pglTexCoord2f( 0.0f, 1.0f ); pglVertex3fv( p0 );
-		pglTexCoord2f( 1.0f, 1.0f ); pglVertex3fv( p1 );
-		pglTexCoord2f( 1.0f, 0.0f ); pglVertex3fv( p2 );
-		pglTexCoord2f( 0.0f, 0.0f ); pglVertex3fv( p3 );
-	pglEnd();
+	pglTexCoord2f( 0.0f, 1.0f ); pglVertex3fv( p0 );
+	pglTexCoord2f( 1.0f, 1.0f ); pglVertex3fv( p1 );
+	pglTexCoord2f( 1.0f, 0.0f ); pglVertex3fv( p2 );
+	pglTexCoord2f( 0.0f, 0.0f ); pglVertex3fv( p3 );
 }
 
 void R_WeatherDraw( void )
@@ -310,6 +318,7 @@ void R_WeatherDraw( void )
 	GL_Cull( GL_NONE );
 	GL_Bind( XASH_TEXTURE0, snow ? weather_snow_texture : weather_rain_texture );
 	pglColor4f( 0.88f, 0.94f, 1.0f, snow ? 0.70f : 0.52f );
+	pglBegin( GL_QUADS );
 
 	for( int i = 0; i < weather_particle_count; ++i )
 	{
@@ -322,6 +331,7 @@ void R_WeatherDraw( void )
 			continue;
 		Weather_DrawParticle( particle, snow );
 	}
+	pglEnd();
 
 	pglDepthMask( GL_TRUE );
 	pglDisable( GL_BLEND );
