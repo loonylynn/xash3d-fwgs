@@ -6,17 +6,31 @@ projects the mark onto the currently skinned model and stores clipped fragments
 in barycentric form. This keeps the decal attached to the rendered triangles
 when ordinary skeletal animation or a Jolt ragdoll pose changes.
 
-The implementation preserves the existing ragdoll blood-mark entry points and
-adds a separate textured-decal entry point for ordinary animated studio models.
-It reuses the engine's existing decal texture index/name lookup, so standard
-`{shot1`, `{shot2` and bulletproof decal materials use the same assets as
-world-surface impacts.
+Ragdoll impacts and ordinary animated-model impacts now use the textured
+`StudioDecalProject` entry point. Ragdoll hits resolve one of the stock
+`{shot1`–`{shot5}` bullet-mark textures when the authoritative impact message
+arrives; the renderer then reprojects that stored ray against the current
+ragdoll pose. They no longer use the separate generated blood-splat texture
+from the legacy `StudioDecalShoot` callback.
+
+Live non-player studio NPC impacts are sent by the server in a dedicated
+`StudioImpact` user message. The packet carries the target entity, precached
+decal index, ray start and impact position. This is necessary because the
+legacy `TE_GUNSHOTDECAL` client handler routes through `R_DecalShoot`, which
+only accepts brush models. Player impacts remain client-predicted, while
+world and brush impacts retain their original temp-entity path.
+
+Textured studio projections use the same decal texture dimensions and unit
+scale as brush projections. Distinct impacts are only considered duplicates
+when their ray and impact positions agree within 0.01 map units; this still
+suppresses repeated render-frame submissions without merging adjacent
+network-quantized shotgun impacts.
 
 Per-entity and global retirement are bounded by `r_studio_decals_per_entity`
-and `r_studio_decals_limit`. Clipped fragments are triangulated into batches,
-and per-vertex studio lighting is interpolated from the source triangle's
-normal indices. Entity alpha is also applied when a model fades or is rendered
-translucently.
+and `r_studio_decals_limit` (defaults: 32 per entity, 96 globally). Clipped
+fragments are triangulated into batches, and per-vertex studio lighting is
+interpolated from the source triangle's normal indices. Entity alpha is also
+applied when a model fades or is rendered translucently.
 
 ## Attribution
 
