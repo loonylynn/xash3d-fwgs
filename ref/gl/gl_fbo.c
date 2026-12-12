@@ -2667,6 +2667,11 @@ void GL_ApplySunShafts( void )
 	sunY = 0.5f + 0.5f * DotProduct( sunDirection, viewUp ) /
 		( sunDepth * tanf( fovY * 0.00872664625997f ));
 
+	/* These post-process passes cover the complete target, not inherited world scissor/stencil regions. */
+	pglDisable( GL_SCISSOR_TEST );
+	pglDisable( GL_STENCIL_TEST );
+	pglColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+
 	/* Resolve the completed scene color first. */
 	GL_BindScreenTarget();
 
