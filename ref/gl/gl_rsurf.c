@@ -3800,7 +3800,7 @@ and frustum-slice fitting are adapted to Xash's two-tile atlas; this is not a
 verbatim copy. Xash's texel snapping and overlapping cascade blend are retained.
 */
 static void R_BuildDirectionalShadowCascade(
-	float splitNear, float splitFar, float depthRadius, int tileSize,
+	float splitNear, float splitFar, float minimumHalfExtent, float depthRadius, int tileSize,
 	const vec3_t viewOrigin, const vec3_t viewForward,
 	const vec3_t viewRight, const vec3_t viewUp,
 	float fovX, float fovY,
@@ -3854,6 +3854,10 @@ static void R_BuildDirectionalShadowCascade(
 		lightBounds[1][0] - lightBounds[0][0],
 		lightBounds[1][1] - lightBounds[0][1] ) * 0.5f;
 	halfExtent = Q_max( 32.0f, halfExtent + Q_max( 8.0f, halfExtent * 0.02f ));
+
+	// Preserve the previous caster margin until caster-bound crop fitting is
+	// implemented. Receivers can be lit by entities outside their camera slice.
+	halfExtent = Q_max( halfExtent, minimumHalfExtent );
 
 	// Keep the projection stable while the camera moves between shadow texels.
 	const float texelWorldSize = ( halfExtent * 2.0f ) / (float)tileSize;
@@ -3963,6 +3967,8 @@ void R_RenderWorldShadowMap( void )
 	const float nearCascadeFar = Q_min( farDistance, cascadeSplit + cascadeBlend );
 	const float farCascadeNear = Q_max( nearDistance, cascadeSplit - cascadeBlend );
 	const float depthRadius = farDistance;
+	const float nearMinimumHalfExtent = Q_max( 128.0f, farDistance * ( 1.0f / 3.0f ));
+	const float farMinimumHalfExtent = farDistance;
 
 	vec3_t shadowOrigin = Vec3( RI.rvp.vieworigin );
 	vec3_t nearEye, farEye;
@@ -3970,12 +3976,12 @@ void R_RenderWorldShadowMap( void )
 	matrix4x4 nearView, nearProjection, nearViewProjection;
 	matrix4x4 farView, farProjection, farViewProjection;
 	R_BuildDirectionalShadowCascade(
-		nearDistance, nearCascadeFar, depthRadius, tileSize,
+		nearDistance, nearCascadeFar, nearMinimumHalfExtent, depthRadius, tileSize,
 		shadowOrigin, viewForward, viewRight, viewUp, fovX, fovY,
 		lightDir, lightRight, lightUp,
 		nearView, nearProjection, nearViewProjection, nearEye, &nearHalfExtent );
 	R_BuildDirectionalShadowCascade(
-		farCascadeNear, farDistance, depthRadius, tileSize,
+		farCascadeNear, farDistance, farMinimumHalfExtent, depthRadius, tileSize,
 		shadowOrigin, viewForward, viewRight, viewUp, fovX, fovY,
 		lightDir, lightRight, lightUp,
 		farView, farProjection, farViewProjection, farEye, &farHalfExtent );
