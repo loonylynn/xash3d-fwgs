@@ -569,6 +569,7 @@ void V_PostRender( void )
 		ref.dllFuncs.R_ShowTextures();
 		R_ShowTree();
 		UI_UpdateMenu( host.realtime );
+		VGui_PaintMenu();
 		Con_DrawVersion();
 		Con_DrawConsole();
 		Con_DrawDebug(); // must be last

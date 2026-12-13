@@ -731,6 +731,17 @@ void VGui_Paint( void )
 	VGUI_SetPaintOffset( 0, 0 );
 }
 
+void VGui_PaintMenu( void )
+{
+	if( vgui.dllFuncs.MenuPaint && UI_IsVisible() && cls.key_dest != key_console )
+	{
+		vgui.dllFuncs.MenuPaint();
+
+		// Keep subsequent 2D overlays in screen space.
+		VGUI_SetPaintOffset( 0, 0 );
+	}
+}
+
 void VGui_UpdateInternalCursorState( VGUI_DefaultCursor cursorType )
 {
 	vgui.cursor = cursorType;

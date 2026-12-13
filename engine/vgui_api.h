@@ -227,7 +227,8 @@ typedef void (*LEGACY_VGUISUPPORTAPI)( legacy_vguiapi_t *api );
 
 // VGUI support API changelog:
 // 1. Initial revision
-#define VGUI_SUPPORT_API_VERSION 1
+// 2. Added a dedicated main-menu paint callback.
+#define VGUI_SUPPORT_API_VERSION 2
 
 // VGUI support API versioning rules:
 // * engine calls GET_VGUI_SUPPORT_API export with the highest version it supports
@@ -283,6 +284,8 @@ typedef struct vgui_support_interface_s
 	void	(*MouseMove)( int x, int y );
 	void	(*TextInput)( const char *text );
 	void	(*ClientStartup)( void *clientInstance, int width, int height ); // called once after client library has been loaded
+	// version 2
+	void	(*MenuPaint)( void ); // called after the engine has drawn the main menu
 } vgui_support_interface_t;
 
 typedef int (*VGUISUPPORTAPI)( int version, vgui_support_interface_t *pFunctionTable, const vgui_support_api_t *engfuncs );
