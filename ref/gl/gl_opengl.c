@@ -7,6 +7,7 @@
 
 CVAR_DEFINE( gl_extensions, "gl_allow_extensions", "1", FCVAR_GLCONFIG|FCVAR_READ_ONLY, "allow gl_extensions" );
 CVAR_DEFINE( gl_texture_anisotropy, "gl_anisotropy", "8", FCVAR_GLCONFIG, "textures anisotropic filter" );
+CVAR_DEFINE_AUTO( gl_max_anisotropy, "0", 0, "maximum supported anisotropic filtering level (informational)" );
 CVAR_DEFINE_AUTO( gl_texture_lodbias, "0.0", FCVAR_GLCONFIG, "LOD bias for mipmapped textures (perfomance|quality)" );
 CVAR_DEFINE_AUTO( gl_texture_nearest, "0", FCVAR_GLCONFIG, "disable texture filter" );
 CVAR_DEFINE_AUTO( gl_3point, "2", FCVAR_GLCONFIG, "N64-style 3-point filter (0=off, 1=nearest mip, 2=trilinear; requires GL2Shim and GLSL 4.30)" );
@@ -1238,6 +1239,7 @@ void GL_InitExtensions( void )
 	Q_snprintf( value, sizeof( value ), "%i", glConfig.max_2d_texture_size );
 	gEngfuncs.Cvar_Get( "gl_max_size", value, 0, "opengl texture max dims (compatibility cvar, does nothing)" );
 	gEngfuncs.Cvar_SetValue( "gl_anisotropy", bound( 0, gl_texture_anisotropy.value, glConfig.max_texture_anisotropy ));
+	gEngfuncs.Cvar_SetValue( "gl_max_anisotropy", glConfig.max_texture_anisotropy );
 
 	if( GL_Support( GL_TEXTURE_COMPRESSION_EXT ))
 		gEngfuncs.Image_AddCmdFlags( IL_DDS_HARDWARE );
@@ -1361,6 +1363,7 @@ static void GL_InitCommands( void )
 	gEngfuncs.Cvar_RegisterVariable( &gl_fbo_nearest );
 	gEngfuncs.Cvar_RegisterVariable( &gl_check_errors );
 	gEngfuncs.Cvar_RegisterVariable( &gl_texture_anisotropy );
+	gEngfuncs.Cvar_RegisterVariable( &gl_max_anisotropy );
 	gEngfuncs.Cvar_RegisterVariable( &gl_texture_lodbias );
 	gEngfuncs.Cvar_RegisterVariable( &gl_keeptjunctions );
 	gEngfuncs.Cvar_RegisterVariable( &gl_finish );
