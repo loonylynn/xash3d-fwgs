@@ -23,6 +23,8 @@ GNU General Public License for more details.
 #include "input.h"
 #include "platform/platform.h"
 
+extern const char *FS_GetGameTitle( int line );
+
 #define VGUI_MAX_TEXTURES 1024
 
 typedef struct vgui_reusable_texture_s
@@ -59,6 +61,20 @@ static vgui_static_t vgui = {
 };
 static CVAR_DEFINE_AUTO( vgui_utf8, "0", FCVAR_ARCHIVE, "enable utf-8 support for vgui text" );
 static CVAR_DEFINE_AUTO( ui_vgui_title, "0", FCVAR_ARCHIVE, "display the game title as text in the main menu" );
+static CVAR_DEFINE_AUTO( ui_vgui_title_font, "Arial", FCVAR_ARCHIVE, "font family for the native menu title" );
+static CVAR_DEFINE_AUTO( ui_vgui_title_font_size, "36", FCVAR_ARCHIVE, "font size for the native menu title" );
+static CVAR_DEFINE_AUTO( ui_vgui_title_font_weight, "700", FCVAR_ARCHIVE, "font weight for the native menu title" );
+static CVAR_DEFINE_AUTO( ui_vgui_title_x, "53", FCVAR_ARCHIVE, "horizontal position of the first menu title line (640x480 reference)" );
+static CVAR_DEFINE_AUTO( ui_vgui_title_y, "70", FCVAR_ARCHIVE, "vertical position of the first menu title line (640x480 reference)" );
+static CVAR_DEFINE_AUTO( ui_vgui_title2_x, "53", FCVAR_ARCHIVE, "horizontal position of the second menu title line (640x480 reference)" );
+static CVAR_DEFINE_AUTO( ui_vgui_title2_y, "112", FCVAR_ARCHIVE, "vertical position of the second menu title line (640x480 reference)" );
+static CVAR_DEFINE_AUTO( ui_vgui_title_color_r, "255", FCVAR_ARCHIVE, "red component of the first menu title line" );
+static CVAR_DEFINE_AUTO( ui_vgui_title_color_g, "255", FCVAR_ARCHIVE, "green component of the first menu title line" );
+static CVAR_DEFINE_AUTO( ui_vgui_title_color_b, "255", FCVAR_ARCHIVE, "blue component of the first menu title line" );
+static CVAR_DEFINE_AUTO( ui_vgui_title2_color_r, "255", FCVAR_ARCHIVE, "red component of the second menu title line" );
+static CVAR_DEFINE_AUTO( ui_vgui_title2_color_g, "255", FCVAR_ARCHIVE, "green component of the second menu title line" );
+static CVAR_DEFINE_AUTO( ui_vgui_title2_color_b, "255", FCVAR_ARCHIVE, "blue component of the second menu title line" );
+static CVAR_DEFINE_AUTO( ui_vgui_title_fade_time, "0.20", FCVAR_ARCHIVE, "fade time in seconds for the native menu title" );
 static CVAR_DEFINE_AUTO( vgui_key_layout, "1", FCVAR_ARCHIVE, "translate keys sent to vgui through the keyboard layout, like GoldSrc does, so text entries type what's on the keycap" );
 
 static void GAME_EXPORT VGUI_DrawInit( void )
@@ -307,6 +323,20 @@ void VGui_RegisterCvars( void )
 	Cvar_RegisterVariable( &vgui_utf8 );
 	Cvar_RegisterVariable( &vgui_key_layout );
 	Cvar_RegisterVariable( &ui_vgui_title );
+	Cvar_RegisterVariable( &ui_vgui_title_font );
+	Cvar_RegisterVariable( &ui_vgui_title_font_size );
+	Cvar_RegisterVariable( &ui_vgui_title_font_weight );
+	Cvar_RegisterVariable( &ui_vgui_title_x );
+	Cvar_RegisterVariable( &ui_vgui_title_y );
+	Cvar_RegisterVariable( &ui_vgui_title2_x );
+	Cvar_RegisterVariable( &ui_vgui_title2_y );
+	Cvar_RegisterVariable( &ui_vgui_title_color_r );
+	Cvar_RegisterVariable( &ui_vgui_title_color_g );
+	Cvar_RegisterVariable( &ui_vgui_title_color_b );
+	Cvar_RegisterVariable( &ui_vgui_title2_color_r );
+	Cvar_RegisterVariable( &ui_vgui_title2_color_g );
+	Cvar_RegisterVariable( &ui_vgui_title2_color_b );
+	Cvar_RegisterVariable( &ui_vgui_title_fade_time );
 }
 
 static const legacy_vguiapi_t gLegacyEngfuncs =
@@ -735,11 +765,73 @@ void VGui_Paint( void )
 
 void VGui_PaintMenu( void )
 {
-	if( ui_vgui_title.value != 0.0f && vgui.dllFuncs.MenuPaint && UI_IsVisible() && cls.key_dest != key_console )
-	{
-		vgui.dllFuncs.MenuPaint();
+	static float titleAlpha = 0.0f;
+	static float lastRealtime = 0.0f;
+	static qboolean haveRealtime = false;
+	qboolean targetVisible = ui_vgui_title.value != 0.0f && UI_IsVisible() && cls.key_dest != key_console;
+	float targetAlpha = targetVisible ? 1.0f : 0.0f;
+	float realtime = (float)host.realtime;
+	float frameTime = haveRealtime ? realtime - lastRealtime : 0.0f;
 
-		// Keep subsequent 2D overlays in screen space.
+	lastRealtime = realtime;
+	haveRealtime = true;
+
+	if( frameTime < 0.0f )
+		frameTime = 0.0f;
+	if( frameTime > 0.1f )
+		frameTime = 0.1f;
+
+	float fadeTime = ui_vgui_title_fade_time.value;
+	if( fadeTime <= 0.001f )
+		titleAlpha = targetAlpha;
+	else
+	{
+		float step = frameTime / fadeTime;
+
+		if( titleAlpha < targetAlpha )
+		{
+			titleAlpha += step;
+			if( titleAlpha > targetAlpha )
+				titleAlpha = targetAlpha;
+		}
+		else if( titleAlpha > targetAlpha )
+		{
+			titleAlpha -= step;
+			if( titleAlpha < targetAlpha )
+				titleAlpha = targetAlpha;
+		}
+	}
+
+	if( vgui.dllFuncs.MenuPaintTitle && (titleAlpha > 0.001f || targetVisible) )
+	{
+		vgui_menu_title_t titleInfo;
+		memset( &titleInfo, 0, sizeof( titleInfo ));
+
+		titleInfo.title = FS_GetGameTitle( 0 );
+		titleInfo.title2 = FS_GetGameTitle( 1 );
+		titleInfo.font_name = ui_vgui_title_font.string;
+		titleInfo.font_size = Q_max( 1, (int)ui_vgui_title_font_size.value );
+		titleInfo.font_weight = bound( 100, (int)ui_vgui_title_font_weight.value, 900 );
+		titleInfo.x[0] = (int)ui_vgui_title_x.value;
+		titleInfo.y[0] = (int)ui_vgui_title_y.value;
+		titleInfo.x[1] = (int)ui_vgui_title2_x.value;
+		titleInfo.y[1] = (int)ui_vgui_title2_y.value;
+		titleInfo.color[0][0] = bound( 0, (int)ui_vgui_title_color_r.value, 255 );
+		titleInfo.color[0][1] = bound( 0, (int)ui_vgui_title_color_g.value, 255 );
+		titleInfo.color[0][2] = bound( 0, (int)ui_vgui_title_color_b.value, 255 );
+		titleInfo.color[1][0] = bound( 0, (int)ui_vgui_title2_color_r.value, 255 );
+		titleInfo.color[1][1] = bound( 0, (int)ui_vgui_title2_color_g.value, 255 );
+		titleInfo.color[1][2] = bound( 0, (int)ui_vgui_title2_color_b.value, 255 );
+		titleInfo.alpha = titleAlpha;
+
+		vgui.dllFuncs.MenuPaintTitle( &titleInfo );
+		VGUI_SetPaintOffset( 0, 0 );
+	}
+	else if( targetVisible && vgui.dllFuncs.MenuPaint )
+	{
+		// Compatibility with version-2 VGUI libraries that only provide a
+		// fixed menu paint callback and cannot consume title metadata or fades.
+		vgui.dllFuncs.MenuPaint();
 		VGUI_SetPaintOffset( 0, 0 );
 	}
 }
