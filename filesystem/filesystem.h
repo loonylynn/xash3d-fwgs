@@ -129,18 +129,6 @@ typedef struct gameinfo_s
 	qboolean hd_background;
 	qboolean animated_title;
 
-	// MainUI text title settings.
-	char menu_title[64];
-	char menu_title2[64];
-	char menu_title_color[8];
-	char menu_title2_color[8];
-	int menu_title_blur;
-	int menu_title_size;
-	int menu_title_x;
-	int menu_title_y;
-	int menu_title2_x;
-	int menu_title2_y;
-
 	char demomap[MAX_QPATH];
 
 	qboolean rodir; // if true, parsed from rodir
