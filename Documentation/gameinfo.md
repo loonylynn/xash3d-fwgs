@@ -58,6 +58,7 @@ This is a list of all gameinfo.txt keys supported by the engine. Be aware that t
 | `startmap`       | string     | `c0a0`          | The name of the map used in new game |
 | `sp_entity`      | string     | `info_player_start` | Entity used to mark map as single player. Used in map validation |
 | `title`          | string     | `New Game`      | Game title, used in window title, default server name, etc. |
+| `title2`         | string     | Empty string    | Optional second line for the native FreeVGUI main-menu title. Xash3D FWGS extension. |
 | `trainmap`       | string     | `t0a0`          | The name of the training map (Hazard Course) |
 | `type`           | string     | Empty string    | Game type, used in Change Game UI. |
 | `url_info`       | string     | Empty string    | Game homepage URL, used in Change Game UI |
