@@ -80,25 +80,6 @@ These strings are specific to Xash3D FWGS.
 | `quicksave_aged_count`  | integer    | 2                        | Quick saves limit used in saves rotation |
 | `demomap`               | string     | Empty string             | The name of the demo chapter map (Half-Life Uplink) |
 
-## Main-menu text title (MainUI)
-
-The MainUI can render a text-based title instead of the animated bitmap or movie banner. These settings are parsed by the engine and passed to MainUI through the versioned game-info interface. They do not change the game's window title or server name.
-
-Set `menu_title` to enable the text title. `menu_title2` adds an optional second label. When `menu_title` is empty, the existing animated-title and movie-banner selection remains unchanged.
-
-| Key | Type | Default | Description |
-| --- | --- | --- | --- |
-| `menu_title` | string | Empty | Main menu title. When non-empty, selects the text title instead of the bitmap or movie banner. |
-| `menu_title2` | string | Empty | Optional second title label. |
-| `menu_title_color` | `#RRGGBB` | `#FFFFFF` | Main title colour, independent of menu button and dialogue colours. |
-| `menu_title2_color` | `#RRGGBB` | `#FFFFFF` | Secondary title colour. |
-| `menu_title_blur` | integer, 0–4 | 1 | Subtle blurred underlay behind sharp lettering. Set to 0 to disable. The blur is disabled in low-memory mode. |
-| `menu_title_size` | integer, 16–96 | 36 | Shared font size in 640×480 reference coordinates. |
-| `menu_title_x`, `menu_title_y` | integer | 53, 70 | Main title position in 640×480 reference coordinates. The default Y position matches the existing menu banner area. |
-| `menu_title2_x`, `menu_title2_y` | integer | 291, 87 | Secondary title position in 640×480 reference coordinates. |
-
-The title is drawn above the main-menu controls, rendered with the menu's font system, and scaled with the screen resolution.
-
 ## Note on GoldSrc liblist.gam support
 
 As Xash3D accidentally supports GoldSrc games, it also supports parsing liblist.gam.\
