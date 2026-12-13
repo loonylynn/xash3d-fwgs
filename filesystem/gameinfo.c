@@ -164,11 +164,11 @@ static qboolean FS_WriteGameInfo( const char *filepath, const gameinfo_t *GameIn
 			FS_Printf( f, "menu_title_size\t\t%d\n", GameInfo->menu_title_size );
 		if( GameInfo->menu_title_x != 53 )
 			FS_Printf( f, "menu_title_x\t\t%d\n", GameInfo->menu_title_x );
-		if( GameInfo->menu_title_y != 190 )
+		if( GameInfo->menu_title_y != 70 )
 			FS_Printf( f, "menu_title_y\t\t%d\n", GameInfo->menu_title_y );
 		if( GameInfo->menu_title2_x != 291 )
 			FS_Printf( f, "menu_title2_x\t\t%d\n", GameInfo->menu_title2_x );
-		if( GameInfo->menu_title2_y != 207 )
+		if( GameInfo->menu_title2_y != 87 )
 			FS_Printf( f, "menu_title2_y\t\t%d\n", GameInfo->menu_title2_y );
 	}
 
@@ -246,9 +246,9 @@ static void FS_InitGameInfo( gameinfo_t *GameInfo, const char *gamedir, qboolean
 	GameInfo->menu_title_blur = 1;
 	GameInfo->menu_title_size = 36;
 	GameInfo->menu_title_x = 53;
-	GameInfo->menu_title_y = 190;
+	GameInfo->menu_title_y = 70;
 	GameInfo->menu_title2_x = 291;
-	GameInfo->menu_title2_y = 207;
+	GameInfo->menu_title2_y = 87;
 }
 
 static void FS_ParseGenericGameInfo( gameinfo_t *GameInfo, const char *buf, const qboolean isGameInfo )

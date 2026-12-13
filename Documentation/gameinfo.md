@@ -94,10 +94,10 @@ Set `menu_title` to enable the text title. `menu_title2` adds an optional second
 | `menu_title2_color` | `#RRGGBB` | `#FFFFFF` | Secondary title colour. |
 | `menu_title_blur` | integer, 0–4 | 1 | Subtle blurred underlay behind sharp lettering. Set to 0 to disable. The blur is disabled in low-memory mode. |
 | `menu_title_size` | integer, 16–96 | 36 | Shared font size in 640×480 reference coordinates. |
-| `menu_title_x`, `menu_title_y` | integer | 53, 190 | Main title position in 640×480 reference coordinates. |
-| `menu_title2_x`, `menu_title2_y` | integer | 291, 207 | Secondary title position in 640×480 reference coordinates. |
+| `menu_title_x`, `menu_title_y` | integer | 53, 70 | Main title position in 640×480 reference coordinates. The default Y position matches the existing menu banner area. |
+| `menu_title2_x`, `menu_title2_y` | integer | 291, 87 | Secondary title position in 640×480 reference coordinates. |
 
-The default positions follow the common two-label title layout. The title is rendered with the menu's font system and scales with the screen resolution.
+The title is drawn above the main-menu controls, rendered with the menu's font system, and scaled with the screen resolution.
 
 ## Note on GoldSrc liblist.gam support
 
