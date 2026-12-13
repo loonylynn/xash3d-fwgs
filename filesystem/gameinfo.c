@@ -513,11 +513,6 @@ static void FS_ParseGenericGameInfo( gameinfo_t *GameInfo, const char *buf, cons
 	}
 }
 
-/*
-================
-FS_ParseLiblistGam
-================
-*/
 const char *FS_GetGameTitle( int line )
 {
 	if( !GI )
@@ -526,6 +521,11 @@ const char *FS_GetGameTitle( int line )
 	return line == 1 ? GI->title2 : GI->title;
 }
 
+/*
+================
+FS_ParseLiblistGam
+================
+*/
 static qboolean FS_ParseLiblistGam( const char *filename, const char *gamedir, gameinfo_t *GameInfo, time_t mtime )
 {
 	char *afile = FS_LoadDirectFile( filename, NULL );
