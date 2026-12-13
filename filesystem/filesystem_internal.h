@@ -185,6 +185,7 @@ file_t *FS_OpenFileFromArchive( searchpath_t *sp, const char *path, const char *
 //
 void FS_MakeGameInfo( void );
 qboolean FS_ParseGameInfo( const char *gamedir, gameinfo_t *GameInfo, qboolean rodir );
+const char *FS_GetGameTitle( int line );
 
 //
 // sys.c
