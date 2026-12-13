@@ -61,6 +61,9 @@ static qboolean FS_WriteGameInfo( const char *filepath, const gameinfo_t *GameIn
 	if( !COM_StringEmpty( GameInfo->title ))
 		FS_Printf( f, "title\t\t\"%s\"\n", GameInfo->title );
 
+	if( !COM_StringEmpty( GameInfo->title2 ))
+		FS_Printf( f, "title2\t\t\"%s\"\n", GameInfo->title2 );
+
 	if( !COM_StringEmpty( GameInfo->startmap ))
 		FS_Printf( f, "startmap\t\t\"%s\"\n", GameInfo->startmap );
 
@@ -232,6 +235,10 @@ static void FS_ParseGenericGameInfo( gameinfo_t *GameInfo, const char *buf, cons
 		if( !Q_stricmp( token, isGameInfo ? "title" : "game" ))
 		{
 			pfile = COM_ParseFile( pfile, GameInfo->title, sizeof( GameInfo->title ));
+		}
+		else if( isGameInfo && !Q_stricmp( token, "title2" ))
+		{
+			pfile = COM_ParseFile( pfile, GameInfo->title2, sizeof( GameInfo->title2 ));
 		}
 		// valid for both
 		else if( !Q_stricmp( token, "fallback_dir" ))
@@ -511,6 +518,14 @@ static void FS_ParseGenericGameInfo( gameinfo_t *GameInfo, const char *buf, cons
 FS_ParseLiblistGam
 ================
 */
+const char *FS_GetGameTitle( int line )
+{
+	if( !GI )
+		return "";
+
+	return line == 1 ? GI->title2 : GI->title;
+}
+
 static qboolean FS_ParseLiblistGam( const char *filename, const char *gamedir, gameinfo_t *GameInfo, time_t mtime )
 {
 	char *afile = FS_LoadDirectFile( filename, NULL );
