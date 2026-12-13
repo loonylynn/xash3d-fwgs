@@ -317,6 +317,12 @@ static qboolean GL_EnsureHDRResources( int width, int height )
 	if( width < 1 || height < 1 )
 		return false;
 
+	// Keep every luminance target two-dimensional. GL_SetTextureTarget treats
+	// textures wider than one pixel and one pixel high as GL_TEXTURE_1D, while
+	// GL_CreateRenderTarget attaches its color texture as GL_TEXTURE_2D.
+	if( levelWidth == 1 || levelHeight == 1 )
+		levelWidth = levelHeight = 1;
+
 	GL_FreeHDRResources();
 
 	while( tr.targets.hdr_luminance_count < MAX_HDR_LUMINANCE_LEVELS )
@@ -331,8 +337,16 @@ static qboolean GL_EnsureHDRResources( int width, int height )
 		if( levelWidth == 1 && levelHeight == 1 )
 			break;
 
-		levelWidth = Q_max( 1, ( levelWidth + 1 ) / 2 );
-		levelHeight = Q_max( 1, ( levelHeight + 1 ) / 2 );
+		int nextWidth = Q_max( 1, ( levelWidth + 1 ) / 2 );
+		int nextHeight = Q_max( 1, ( levelHeight + 1 ) / 2 );
+
+		// Collapse the last reduction directly to 1x1 instead of creating a
+		// 2x1 (or 1xN) texture that the texture loader may classify as 1D.
+		if( nextWidth == 1 || nextHeight == 1 )
+			nextWidth = nextHeight = 1;
+
+		levelWidth = nextWidth;
+		levelHeight = nextHeight;
 	}
 
 	if( tr.targets.hdr_luminance_count < 1 ||
