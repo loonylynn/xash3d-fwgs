@@ -122,6 +122,55 @@ r_grass_wind 0.8
 Grass generation is capped at 8192 clumps per map. Only upward-facing,
 non-sky, non-warp, non-transparent, lightmapped world surfaces are considered.
 
+## HDR and automatic exposure
+
+The renderer can render the 3D scene into an RGBA16F floating-point target,
+reduce weighted log luminance on the GPU to a 1x1 average, update a ping-pong
+1x1 exposure history, and tone-map the result to the existing RGBA8 screen
+target using PrimeXT's MGS5 curve. The exposure update uses PrimeXT's EV100
+calculation and separate adaptation speeds when moving into darker and
+brighter scenes. It performs no CPU pixel readback.
+
+Controls:
+
+```cfg
+gl_hdr 1
+r_hdr_adaptation 1
+r_hdr_key 1
+r_hdr_exposure_bias 1
+r_hdr_exposure_min 0.01
+r_hdr_exposure_max 1.0
+r_hdr_adapt_dark 0.6
+r_hdr_adapt_bright 1.6
+```
+
+`r_hdr_key` is a calibration multiplier; its default of 1 preserves PrimeXT's
+EV100 calibration. `r_hdr_exposure_bias` is a manual exposure multiplier.
+The adaptation rates are interpolation speeds, not frame-rate-independent
+durations. HDR is automatically disabled and the renderer returns to RGBA8
+when FP16 targets or the GLSL shader path are unavailable.
+
+The current bloom implementation remains downstream of tone mapping and
+therefore operates on the LDR screen image. This initial port does not yet
+implement HDR-range bloom. The final image is tone-mapped for an ordinary
+SDR display; it does not output HDR10 or require an HDR monitor.
+
+### Comparison with Source
+
+PrimeXT's luminance mip-chain and GPU exposure history are a good fit for
+Xash3D's existing post-processing render-target pipeline. Source's HDR system
+uses a more elaborate luminance histogram with asynchronous occlusion queries
+and per-level exposure controls; that is a stronger metering/design system,
+but porting its query lifecycle would add complexity and potential stalls to
+our current renderer. This implementation keeps PrimeXT's GPU-only approach
+and exposes practical calibration and exposure-limit controls.
+
+HDR algorithm references:
+
+- PrimeXT: `generate_luminance_fp.glsl`, `downscale_luminance_fp.glsl`,
+  `generate_exposure_fp.glsl`, and `tonemap_fp.glsl`.
+- Valve: [SIGGRAPH 2006, Shading in Valve's Source Engine](https://steamcdn-a.akamaihd.net/apps/valve/2006/SIGGRAPH06_Course_ShadingInValvesSourceEngine.pdf).
+
 ## Current scope and limitations
 
 - Rain/snow and grass are rendered in normal world and `env_sky` views; they

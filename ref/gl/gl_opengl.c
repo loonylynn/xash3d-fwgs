@@ -54,12 +54,25 @@ CVAR_DEFINE_AUTO( r_ripple_spawntime, "0.1", FCVAR_GLCONFIG, "how fast new rippl
 CVAR_DEFINE_AUTO( r_large_lightmaps, "0", FCVAR_GLCONFIG|FCVAR_LATCH, "enable larger lightmap atlas textures (might break custom renderer mods)" );
 CVAR_DEFINE_AUTO( r_scene_scale, "1.0", FCVAR_GLCONFIG, "render the 3D scene at this fraction of the window resolution (0.1 to 8.0), HUD is unaffected" );
 CVAR_DEFINE_AUTO( r_temporal_feedback, "0", 0, "temporal frame-feedback strength (0 to 0.95)" );
+#if XASH_GL_STATIC
+CVAR_DEFINE_AUTO( r_postfx_combine, "0", FCVAR_GLCONFIG, "combine bloom and temporal feedback into one post-processing pass (GL2 shim required)" );
+#else
+CVAR_DEFINE_AUTO( r_postfx_combine, "1", FCVAR_GLCONFIG, "combine bloom and temporal feedback into one post-processing pass" );
+#endif
 CVAR_DEFINE_AUTO( r_classic_dof, "1", FCVAR_GLCONFIG, "enable depth-tested screen-space blur" );
 CVAR_DEFINE_AUTO( r_classic_dof_level, "1", FCVAR_GLCONFIG, "blur intensity level (0 to 10)" );
 CVAR_DEFINE_AUTO( r_classic_dof_depth, "64900", FCVAR_GLCONFIG, "depth threshold in 16-bit depth units (0 to 65536)" );
 CVAR_DEFINE_AUTO( r_film_grain, "1", FCVAR_GLCONFIG, "enable animated monochrome film grain" );
 CVAR_DEFINE_AUTO( r_film_grain_strength, "0.65", FCVAR_GLCONFIG, "film grain intensity (0 to 1)" );
 CVAR_DEFINE_AUTO( r_film_grain_softness, "0.20", FCVAR_GLCONFIG, "film grain softness (0 to 1)" );
+CVAR_DEFINE_AUTO( gl_hdr, "1", FCVAR_GLCONFIG, "enable FP16 HDR scene rendering and automatic exposure tone mapping" );
+CVAR_DEFINE_AUTO( r_hdr_adaptation, "1", FCVAR_GLCONFIG, "enable automatic eye adaptation" );
+CVAR_DEFINE_AUTO( r_hdr_key, "1", FCVAR_GLCONFIG, "automatic exposure calibration multiplier (PrimeXT EV100 default is 1)" );
+CVAR_DEFINE_AUTO( r_hdr_exposure_bias, "1", FCVAR_GLCONFIG, "manual exposure compensation" );
+CVAR_DEFINE_AUTO( r_hdr_exposure_min, "0.01", FCVAR_GLCONFIG, "minimum automatic exposure multiplier" );
+CVAR_DEFINE_AUTO( r_hdr_exposure_max, "1.0", FCVAR_GLCONFIG, "maximum automatic exposure multiplier" );
+CVAR_DEFINE_AUTO( r_hdr_adapt_dark, "0.6", FCVAR_GLCONFIG, "eye adaptation speed when entering darker scenes" );
+CVAR_DEFINE_AUTO( r_hdr_adapt_bright, "1.6", FCVAR_GLCONFIG, "eye adaptation speed when entering brighter scenes" );
 CVAR_DEFINE_AUTO( r_bloom, "1", FCVAR_GLCONFIG, "enable low-resolution bright-pixel bloom" );
 CVAR_DEFINE_AUTO( r_bloom_threshold, "0.80", FCVAR_GLCONFIG, "minimum scene brightness contributing to bloom (0 to 1)" );
 CVAR_DEFINE_AUTO( r_bloom_intensity, "1", FCVAR_GLCONFIG, "additive bloom intensity (0 to 1)" );
@@ -1332,12 +1345,21 @@ static void GL_InitCommands( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_large_lightmaps );
 	gEngfuncs.Cvar_RegisterVariable( &r_scene_scale );
 	gEngfuncs.Cvar_RegisterVariable( &r_temporal_feedback );
+	gEngfuncs.Cvar_RegisterVariable( &r_postfx_combine );
 	gEngfuncs.Cvar_RegisterVariable( &r_classic_dof );
 	gEngfuncs.Cvar_RegisterVariable( &r_classic_dof_level );
 	gEngfuncs.Cvar_RegisterVariable( &r_classic_dof_depth );
 	gEngfuncs.Cvar_RegisterVariable( &r_film_grain );
 	gEngfuncs.Cvar_RegisterVariable( &r_film_grain_strength );
 	gEngfuncs.Cvar_RegisterVariable( &r_film_grain_softness );
+	gEngfuncs.Cvar_RegisterVariable( &gl_hdr );
+	gEngfuncs.Cvar_RegisterVariable( &r_hdr_adaptation );
+	gEngfuncs.Cvar_RegisterVariable( &r_hdr_key );
+	gEngfuncs.Cvar_RegisterVariable( &r_hdr_exposure_bias );
+	gEngfuncs.Cvar_RegisterVariable( &r_hdr_exposure_min );
+	gEngfuncs.Cvar_RegisterVariable( &r_hdr_exposure_max );
+	gEngfuncs.Cvar_RegisterVariable( &r_hdr_adapt_dark );
+	gEngfuncs.Cvar_RegisterVariable( &r_hdr_adapt_bright );
 	gEngfuncs.Cvar_RegisterVariable( &r_bloom );
 	gEngfuncs.Cvar_RegisterVariable( &r_bloom_threshold );
 	gEngfuncs.Cvar_RegisterVariable( &r_bloom_intensity );
