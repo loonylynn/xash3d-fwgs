@@ -934,6 +934,7 @@ extern convar_t r_ripple_spawntime;
 extern convar_t r_large_lightmaps;
 extern convar_t r_scene_scale;
 extern convar_t r_temporal_feedback;
+extern convar_t r_postfx_combine;
 extern convar_t r_classic_dof;
 extern convar_t r_classic_dof_level;
 extern convar_t r_classic_dof_depth;
