@@ -25,6 +25,29 @@ static void 	UI_UpdateUserinfo( void );
 
 gameui_static_t	gameui;
 
+// Version-2 game-info layout retained for older menu DLLs.
+typedef struct gameinfo2_v2_s
+{
+	int gi_version;
+	char gamefolder[64];
+	char startmap[64];
+	char trainmap[64];
+	char demomap[64];
+	char title[64];
+	char iconpath[64];
+	char version[16];
+	uint32_t flags;
+	char game_url[256];
+	char update_url[256];
+	char type[64];
+	char date[64];
+	uint64_t size;
+	gametype_t gamemode;
+} gameinfo2_v2_t;
+
+static gameinfo2_v2_t *gameInfoV2Compat;
+static gameinfo2_v2_t *modsInfoV2Compat;
+
 static void UI_ToggleAllowConsole_f( void )
 {
 	host.allow_console = host.allow_console_init = true;
@@ -414,6 +437,25 @@ static void UI_ConvertGameInfo( gameinfo2_t *out, const gameinfo_t *in )
 		SetBits( out->flags, GFL_HD_BACKGROUND );
 	if( in->animated_title )
 		SetBits( out->flags, GFL_ANIMATED_TITLE );
+}
+
+static void UI_ConvertGameInfoV2( gameinfo2_v2_t *out, const gameinfo2_t *in )
+{
+	out->gi_version = 2;
+	Q_strncpy( out->gamefolder, in->gamefolder, sizeof( out->gamefolder ));
+	Q_strncpy( out->startmap, in->startmap, sizeof( out->startmap ));
+	Q_strncpy( out->trainmap, in->trainmap, sizeof( out->trainmap ));
+	Q_strncpy( out->demomap, in->demomap, sizeof( out->demomap ));
+	Q_strncpy( out->title, in->title, sizeof( out->title ));
+	Q_strncpy( out->iconpath, in->iconpath, sizeof( out->iconpath ));
+	Q_strncpy( out->version, in->version, sizeof( out->version ));
+	out->flags = in->flags;
+	Q_strncpy( out->game_url, in->game_url, sizeof( out->game_url ));
+	Q_strncpy( out->update_url, in->update_url, sizeof( out->update_url ));
+	Q_strncpy( out->type, in->type, sizeof( out->type ));
+	Q_strncpy( out->date, in->date, sizeof( out->date ));
+	out->size = in->size;
+	out->gamemode = in->gamemode;
 }
 
 static void UI_ToOldGameInfo( GAMEINFO *out, const gameinfo2_t *in )
@@ -1279,11 +1321,18 @@ static char *pfnParseFileSafe( char *data, char *buf, const int size, unsigned i
 
 static gameinfo2_t *pfnGetGameInfo( int gi_version )
 {
-	// Version 3 appends fields, preserving the version-2 structure prefix.
-	if( gi_version < 2 || gi_version > gameui.gameInfo.gi_version )
+	if( gi_version == GAMEINFO_VERSION )
+		return &gameui.gameInfo;
+
+	if( gi_version != 2 )
 		return NULL;
 
-	return &gameui.gameInfo;
+	// Return an exact version-2 structure for older menu DLLs.
+	if( !gameInfoV2Compat )
+		gameInfoV2Compat = Mem_Calloc( gameui.mempool, sizeof( *gameInfoV2Compat ));
+
+	UI_ConvertGameInfoV2( gameInfoV2Compat, &gameui.gameInfo );
+	return (gameinfo2_t *)gameInfoV2Compat;
 }
 
 static gameinfo2_t *pfnGetModInfo( int gi_version, int i )
@@ -1294,11 +1343,18 @@ static gameinfo2_t *pfnGetModInfo( int gi_version, int i )
 	if( !gameui.modsInfo )
 		UI_GetModsInfo();
 
-	// Version 3 appends fields, preserving the version-2 structure prefix.
-	if( gi_version < 2 || gi_version > gameui.modsInfo[i].gi_version )
+	if( gi_version == GAMEINFO_VERSION )
+		return &gameui.modsInfo[i];
+
+	if( gi_version != 2 )
 		return NULL;
 
-	return &gameui.modsInfo[i];
+	// Keep the old mod-list interface usable by version-2 menu DLLs.
+	if( !modsInfoV2Compat )
+		modsInfoV2Compat = Mem_Calloc( gameui.mempool, sizeof( *modsInfoV2Compat ) * FI->numgames );
+
+	UI_ConvertGameInfoV2( &modsInfoV2Compat[i], &gameui.modsInfo[i] );
+	return (gameinfo2_t *)&modsInfoV2Compat[i];
 }
 
 static int pfnIsCvarReadOnly( const char *name )
@@ -1346,6 +1402,8 @@ void UI_UnloadProgs( void )
 
 	COM_FreeLibrary( gameui.hInstance );
 	Mem_FreePool( &gameui.mempool );
+	gameInfoV2Compat = NULL;
+	modsInfoV2Compat = NULL;
 	memset( &gameui, 0, sizeof( gameui ));
 }
 
