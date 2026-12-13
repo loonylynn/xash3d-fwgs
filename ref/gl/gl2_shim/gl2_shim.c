@@ -61,6 +61,7 @@ enum gl2wrap_flag_e
 	GL2_FLAG_SHADOW_MAP,			// 512
 	GL2_FLAG_SUN_SHAFTS,			// 1024
 	GL2_FLAG_HDR,				// 2048
+	GL2_FLAG_POSTFX_COMBINE,		// 4096
 	GL2_FLAG_MAX
 };
 
@@ -102,6 +103,8 @@ typedef struct
 	GLint uHDRAux, uHDRStage, uHDROffset, uHDRDeltaTime;
 	GLint uHDRKey, uHDRBias, uHDRMin, uHDRMax;
 	GLint uHDRAdaptDark, uHDRAdaptBright, uHDRAdaptation;
+	GLint uPostFXHistory, uPostFXBloom;
+	GLint uPostFXBloomIntensity, uPostFXHistoryStrength;
 	GLint ufog;
 	GLint ufogparams;
 	GLint uMVP;
@@ -163,6 +166,12 @@ static struct
 	qboolean hdr;
 	GLfloat hdr_stage, hdr_offset[2], hdr_delta_time, hdr_key, hdr_bias;
 	GLfloat hdr_min, hdr_max, hdr_adapt_dark, hdr_adapt_bright, hdr_adaptation;
+	qboolean postfx_combine;
+	GLfloat postfx_bloom_intensity, postfx_history_strength;
+	GLuint postfx_previous_binding_2d[2];
+	GLint postfx_previous_texture[2], postfx_previous_texture_index[2];
+	GLuint postfx_previous_target[2];
+	qboolean postfx_binding_saved[2];
 	GLuint hdr_previous_binding_2d;
 	GLint hdr_previous_texture, hdr_previous_texture_index;
 	GLuint hdr_previous_target;
@@ -239,6 +248,7 @@ static const char *gl2wrap_flag_name[GL2_FLAG_MAX] =
 	"FEAT_SHADOW_MAP",
 	"FEAT_SUN_SHAFTS",
 	"FEAT_HDR",
+	"FEAT_POSTFX_COMBINE",
 };
 
 static const char *gl2wrap_attr_name[GL2_ATTR_MAX] =
@@ -487,6 +497,10 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	prog->uHDRAdaptDark = pglGetUniformLocationARB( glprog, "uHDRAdaptDark" );
 	prog->uHDRAdaptBright = pglGetUniformLocationARB( glprog, "uHDRAdaptBright" );
 	prog->uHDRAdaptation = pglGetUniformLocationARB( glprog, "uHDRAdaptation" );
+	prog->uPostFXHistory = pglGetUniformLocationARB( glprog, "uPostFXHistory" );
+	prog->uPostFXBloom = pglGetUniformLocationARB( glprog, "uPostFXBloom" );
+	prog->uPostFXBloomIntensity = pglGetUniformLocationARB( glprog, "uPostFXBloomIntensity" );
+	prog->uPostFXHistoryStrength = pglGetUniformLocationARB( glprog, "uPostFXHistoryStrength" );
 	prog->ufog   = pglGetUniformLocationARB( glprog, "uFog" );
 	prog->ufogparams = pglGetUniformLocationARB( glprog, "uFogParams" );
 	prog->uMVP   = pglGetUniformLocationARB( glprog, "uMVP" );
@@ -528,6 +542,11 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 		pglUniform1iARB( prog->uSunAux, 1 );
 	if( FBitSet( prog->flags, BIT( GL2_FLAG_HDR )) && prog->uHDRAux >= 0 )
 		pglUniform1iARB( prog->uHDRAux, 1 );
+	if( FBitSet( prog->flags, BIT( GL2_FLAG_POSTFX_COMBINE )))
+	{
+		if( prog->uPostFXHistory >= 0 ) pglUniform1iARB( prog->uPostFXHistory, 1 );
+		if( prog->uPostFXBloom >= 0 ) pglUniform1iARB( prog->uPostFXBloom, 2 );
+	}
 	if( gl2wrap.cur_prog )
 		pglUseProgramObjectARB( gl2wrap.cur_prog->glprog );
 	prog->glprog = glprog;
@@ -635,6 +654,13 @@ static gl2wrap_prog_t *GL2_SetProg( const GLuint flags )
 				pglUniform1fARB( prog->uShadowFilterRadius, gl2wrap.shadow_map_filter_radius );
 		}
 
+		if( FBitSet( prog->flags, BIT( GL2_FLAG_POSTFX_COMBINE )))
+		{
+			if( prog->uPostFXBloomIntensity >= 0 )
+				pglUniform1fARB( prog->uPostFXBloomIntensity, gl2wrap.postfx_bloom_intensity );
+			if( prog->uPostFXHistoryStrength >= 0 )
+				pglUniform1fARB( prog->uPostFXHistoryStrength, gl2wrap.postfx_history_strength );
+		}
 		if( FBitSet( prog->flags, BIT( GL2_FLAG_HDR )))
 		{
 			if( prog->uHDRStage >= 0 ) pglUniform1fARB( prog->uHDRStage, gl2wrap.hdr_stage );
@@ -1062,6 +1088,8 @@ static void APIENTRY GL2_Begin( GLenum prim )
 		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_SHADOW_MAP ));
 	if( gl2wrap.hdr )
 		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_HDR ));
+	if( gl2wrap.postfx_combine )
+		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_POSTFX_COMBINE ));
 }
 
 /*
@@ -1128,6 +1156,8 @@ static void GL2_FlushPrims( void )
 		SetBits( flags, BIT( GL2_FLAG_SUN_SHAFTS ));
 	if( gl2wrap.hdr )
 		SetBits( flags, BIT( GL2_FLAG_HDR ));
+	if( gl2wrap.postfx_combine )
+		SetBits( flags, BIT( GL2_FLAG_POSTFX_COMBINE ));
 
 	// disable all vertex attrib pointers
 	if( !gl2wrap_config.vao_mandatory )
@@ -1293,6 +1323,83 @@ qboolean GL2_SetBloomEffect( qboolean enabled, float threshold, float extract, f
 	gl2wrap.bloom_extract = bound( 0.0f, extract, 1.0f );
 	gl2wrap.bloom_offset[0] = offsetX;
 	gl2wrap.bloom_offset[1] = offsetY;
+	return true;
+}
+
+
+/*
+================
+GL2_SetPostFXCombineEffect
+
+Bind temporal history and blurred bloom to texture units 1 and 2, preserving
+the renderer's texture-unit cache while selecting the combined fullscreen pass.
+================
+*/
+qboolean GL2_SetPostFXCombineEffect( qboolean enabled, GLuint historyTexture,
+	GLuint bloomTexture, float bloomIntensity, float historyStrength,
+	GLint historyFilter )
+{
+	if( !gl2wrap_init )
+		return false;
+
+	GL2_FlushPrims();
+
+	if( enabled )
+	{
+		if( glConfig.max_teximage_units < 3 || !historyTexture || !bloomTexture ||
+			!GL2_GetProg( BIT( GL2_ATTR_POS ) | BIT( GL2_ATTR_TEXCOORD0 ) |
+				BIT( GL2_FLAG_POSTFX_COMBINE )))
+			return false;
+
+		gl2wrap.postfx_combine = true;
+		gl2wrap.postfx_bloom_intensity = bound( 0.0f, bloomIntensity, 1.0f );
+		gl2wrap.postfx_history_strength = bound( 0.0f, historyStrength, 0.95f );
+
+		const int previousTMU = glState.activeTMU;
+		const GLuint textures[2] = { historyTexture, bloomTexture };
+		for( int i = 0; i < 2; ++i )
+		{
+			const int unit = i + 1;
+			GL_SelectTexture( XASH_TEXTURE0 + unit );
+			if( !gl2wrap.postfx_binding_saved[i] )
+			{
+				GLint previousBinding = 0;
+				pglGetIntegerv( GL_TEXTURE_BINDING_2D, &previousBinding );
+				gl2wrap.postfx_previous_binding_2d[i] = previousBinding;
+				gl2wrap.postfx_previous_texture[i] = glState.currentTextures[unit];
+				gl2wrap.postfx_previous_texture_index[i] = glState.currentTexturesIndex[unit];
+				gl2wrap.postfx_previous_target[i] = glState.currentTextureTargets[unit];
+				gl2wrap.postfx_binding_saved[i] = true;
+			}
+			pglBindTexture( GL_TEXTURE_2D, textures[i] );
+			glState.currentTextures[unit] = 0;
+			glState.currentTexturesIndex[unit] = 0;
+			glState.currentTextureTargets[unit] = GL_TEXTURE_2D;
+			pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+				i == 0 ? historyFilter : GL_LINEAR );
+			pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
+				i == 0 ? historyFilter : GL_LINEAR );
+		}
+		GL_SelectTexture( XASH_TEXTURE0 + previousTMU );
+	}
+	else
+	{
+		gl2wrap.postfx_combine = false;
+		const int previousTMU = glState.activeTMU;
+		for( int i = 0; i < 2; ++i )
+		{
+			const int unit = i + 1;
+			if( !gl2wrap.postfx_binding_saved[i] )
+				continue;
+			GL_SelectTexture( XASH_TEXTURE0 + unit );
+			pglBindTexture( GL_TEXTURE_2D, gl2wrap.postfx_previous_binding_2d[i] );
+			glState.currentTextures[unit] = gl2wrap.postfx_previous_texture[i];
+			glState.currentTexturesIndex[unit] = gl2wrap.postfx_previous_texture_index[i];
+			glState.currentTextureTargets[unit] = gl2wrap.postfx_previous_target[i];
+			gl2wrap.postfx_binding_saved[i] = false;
+		}
+		GL_SelectTexture( XASH_TEXTURE0 + previousTMU );
+	}
 	return true;
 }
 

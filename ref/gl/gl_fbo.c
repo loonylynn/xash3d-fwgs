@@ -40,6 +40,9 @@ static GLint s_temporalLocDepthTolerance = -1;
 #define TEMPORAL_VIEWMODEL_STENCIL_BIT 0x01u
 
 static qboolean s_filmGrainSourceFailed;
+static qboolean s_postfxBloomPrepared;
+static float s_postfxBloomIntensity;
+static qboolean s_postfxScratchValid;
 
 typedef struct
 {
@@ -112,6 +115,13 @@ static qboolean GL_EnsureClassicDOFSource( int width, int height );
 static qboolean GL_EnsureFilmGrainSource( int width, int height );
 static void GL_TemporalDebugDrainErrors( const char *stage, unsigned int stageBit );
 static void GL_DrawTargetQuad( const gl_rendertarget_t *rt, int x, int y, int width, int height, GLint filter, float alpha );
+static void GL_DrawBloomComposite( const gl_rendertarget_t *source, int width, int height, float intensity );
+static qboolean GL_PostFXCombineAvailable( void );
+static qboolean GL_PostFXFilmGrainEnabled( void );
+static void GL_CommitPostFXScratchToScreen( void );
+#if !XASH_GL_STATIC
+static qboolean GL_ApplyCombinedPostFX( float strength );
+#endif
 
 static void GL_FreeRenderTarget( gl_rendertarget_t *target )
 {
@@ -887,6 +897,7 @@ static qboolean GL_EnsureFilmGrainSource( int width, int height )
 		source->width == width && source->height == height )
 		return true;
 
+	s_postfxScratchValid = false;
 	GL_FreeRenderTarget( source );
 
 	if( !GL_CreateRenderTarget(
@@ -1209,7 +1220,10 @@ void GL_CheckRenderTargets( void )
 	if( !dofWanted )
 		GL_FreeClassicDOFResources();
 
-	if( !grainWanted )
+	qboolean combineScratchWanted = r_postfx_combine.value > 0.0001f &&
+		blurWanted && ( grainWanted || bloomWanted );
+
+	if( !grainWanted && !combineScratchWanted )
 		GL_FreeFilmGrainResources();
 
 	if( !bloomWanted )
@@ -1247,7 +1261,7 @@ void GL_CheckRenderTargets( void )
 	        	GL_EnsureTemporalHistory( width, height );
 		if( dofWanted )
 			GL_EnsureClassicDOFSource( scene_width, scene_height );
-		if( grainWanted )
+		if( grainWanted || combineScratchWanted )
 			GL_EnsureFilmGrainSource( width, height );
 		if( bloomWanted )
 			GL_EnsureBloomResources( bloomWidth, bloomHeight );
@@ -1335,7 +1349,7 @@ void GL_CheckRenderTargets( void )
 		GL_EnsureTemporalHistory( width, height );
 	if( dofWanted )
 		GL_EnsureClassicDOFSource( scene_width, scene_height );
-	if( grainWanted )
+	if( grainWanted || combineScratchWanted )
 		GL_EnsureFilmGrainSource( width, height );
 	if( bloomWanted )
 		GL_EnsureBloomResources( bloomWidth, bloomHeight );
@@ -2245,7 +2259,6 @@ void GL_ApplyTemporalFeedback( void )
 	float strength = bound( 0.0f, r_temporal_feedback.value, 0.95f );
 
 	if( !GL_RenderTargetsActive() ||
-		tr.targets.history_failed ||
 		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW | RF_DRAW_OVERVIEW ))
 		return;
 
@@ -2253,7 +2266,29 @@ void GL_ApplyTemporalFeedback( void )
 	// R_RenderScene has drawn the world, entities, water and first-person weapon.
 	GL_BindScreenTarget();
 
-	if( strength <= 0.0001f || !history->fbo || !history->texnum )
+#if !XASH_GL_STATIC
+	if( strength > 0.0001f && GL_PostFXCombineAvailable() &&
+		( s_postfxBloomPrepared || GL_PostFXFilmGrainEnabled() ))
+	{
+		if( GL_ApplyCombinedPostFX( strength ))
+			return;
+	}
+#endif
+
+	// If combined-shader initialization failed, preserve the deferred bloom pass.
+	if( s_postfxBloomPrepared )
+	{
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+		GL_DrawBloomComposite(
+			&tr.targets.bloom[0], screen->width, screen->height,
+			s_postfxBloomIntensity );
+		s_postfxBloomPrepared = false;
+		s_postfxBloomIntensity = 0.0f;
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	}
+
+	if( strength <= 0.0001f || tr.targets.history_failed ||
+		!history->fbo || !history->texnum )
 		return;
 
 	// Seed history with the first complete frame. There is no valid previous
@@ -2795,6 +2830,161 @@ static void GL_DrawBloomComposite( const gl_rendertarget_t *source, int width, i
 	GL_SelectTexture( XASH_TEXTURE0 );
 }
 
+
+static qboolean GL_PostFXCombineAvailable( void )
+{
+#if !XASH_GL_STATIC
+	return r_postfx_combine.value > 0.0001f &&
+		glConfig.max_teximage_units >= 3 &&
+		!tr.targets.history_failed &&
+		tr.targets.history.fbo && tr.targets.history.texnum &&
+		tr.targets.film_grain_source.fbo &&
+		tr.targets.film_grain_source.texnum &&
+		!s_filmGrainSourceFailed;
+#else
+	return false;
+#endif
+}
+
+static qboolean GL_PostFXFilmGrainEnabled( void )
+{
+	return r_film_grain.value > 0.0001f &&
+		r_film_grain_strength.value > 0.0001f;
+}
+
+static void GL_CommitPostFXScratchToScreen( void )
+{
+	const gl_rendertarget_t *screen = &tr.targets.screen;
+	const gl_rendertarget_t *source = &tr.targets.film_grain_source;
+
+	if( !s_postfxScratchValid )
+		return;
+
+	if( screen->fbo && source->fbo && source->texnum )
+	{
+		if( GL_Support( GL_FRAMEBUFFER_BLIT_EXT ))
+			GL_BlitTarget( source, screen->fbo, 0, 0, screen->width, screen->height, GL_NEAREST );
+		else
+		{
+			pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+			GL_DrawTargetQuad( source, 0, 0, screen->width, screen->height, GL_NEAREST, 1.0f );
+		}
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	}
+
+	s_postfxScratchValid = false;
+}
+
+#if !XASH_GL_STATIC
+static qboolean GL_ApplyCombinedPostFX( float strength )
+{
+	const gl_rendertarget_t *screen = &tr.targets.screen;
+	gl_rendertarget_t *history = &tr.targets.history;
+	gl_rendertarget_t *scratch = &tr.targets.film_grain_source;
+	gl_rendertarget_t *bloom = &tr.targets.bloom[0];
+	const qboolean useBloom = s_postfxBloomPrepared &&
+		bloom->texnum && s_postfxBloomIntensity > 0.0001f;
+	const qboolean useHistory = tr.targets.history_valid;
+	const float historyStrength = useHistory ? bound( 0.0f, strength, 0.95f ) : 0.0f;
+	const float bloomIntensity = useBloom ? s_postfxBloomIntensity : 0.0f;
+	const GLuint historyTexture = useHistory ? history->texnum : screen->texnum;
+	const GLuint bloomTexture = useBloom ? bloom->texnum : screen->texnum;
+	const GLint historyFilter = gl_fbo_nearest.value ? GL_NEAREST : GL_LINEAR;
+	const GLint oldCull = glState.faceCull;
+	matrix4x4 projection, modelview;
+
+	if( !screen->fbo || !screen->texnum || !scratch->fbo || !scratch->texnum ||
+		!history->fbo || !history->texnum )
+		return false;
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, scratch->fbo );
+	pglViewport( 0, 0, screen->width, screen->height );
+	Matrix4x4_CreateOrtho( projection, 0, screen->width, screen->height, 0, -99999, 99999 );
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( projection );
+	Matrix4x4_LoadIdentity( modelview );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( modelview );
+
+	GL_Cull( GL_NONE );
+	pglDisable( GL_DEPTH_TEST );
+	pglDepthMask( GL_FALSE );
+	pglDisable( GL_ALPHA_TEST );
+	pglDisable( GL_FOG );
+	pglDisable( GL_STENCIL_TEST );
+	pglDisable( GL_SCISSOR_TEST );
+	pglDisable( GL_BLEND );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+
+	GL_Bind( XASH_TEXTURE0, screen->texnum );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+
+	if( !GL2_SetPostFXCombineEffect(
+			true, historyTexture, bloomTexture,
+			bloomIntensity, historyStrength, historyFilter ))
+		goto combine_failed;
+
+	pglBegin( GL_QUADS );
+		pglTexCoord2f( 0.0f, 1.0f ); pglVertex2f( 0.0f, 0.0f );
+		pglTexCoord2f( 1.0f, 1.0f ); pglVertex2f( screen->width, 0.0f );
+		pglTexCoord2f( 1.0f, 0.0f ); pglVertex2f( screen->width, screen->height );
+		pglTexCoord2f( 0.0f, 0.0f ); pglVertex2f( 0.0f, screen->height );
+	pglEnd();
+
+	GL2_SetPostFXCombineEffect( false, 0, 0, 0.0f, 0.0f, GL_LINEAR );
+	GL_CleanupAllTextureUnits();
+	GL_SelectTexture( XASH_TEXTURE0 );
+
+	// Keep temporal history pre-grain, matching the old sequential ordering.
+	GL_BlitTarget(
+		scratch, history->fbo, 0, 0,
+		screen->width, screen->height, GL_NEAREST );
+	tr.targets.history_valid = true;
+
+	s_postfxBloomPrepared = false;
+	s_postfxBloomIntensity = 0.0f;
+	s_postfxScratchValid = true;
+
+	if( !GL_PostFXFilmGrainEnabled() )
+		GL_CommitPostFXScratchToScreen();
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	pglViewport( 0, 0, screen->width, screen->height );
+	pglDisable( GL_BLEND );
+	pglEnable( GL_DEPTH_TEST );
+	pglDepthMask( GL_TRUE );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	GL_Cull( oldCull );
+	Matrix4x4_CreateOrtho( projection, 0, screen->width, screen->height, 0, -99999, 99999 );
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( projection );
+	Matrix4x4_LoadIdentity( modelview );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( modelview );
+	return true;
+
+combine_failed:
+	GL2_SetPostFXCombineEffect( false, 0, 0, 0.0f, 0.0f, GL_LINEAR );
+	GL_CleanupAllTextureUnits();
+	GL_SelectTexture( XASH_TEXTURE0 );
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	pglViewport( 0, 0, screen->width, screen->height );
+	pglDisable( GL_BLEND );
+	pglEnable( GL_DEPTH_TEST );
+	pglDepthMask( GL_TRUE );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	GL_Cull( oldCull );
+	Matrix4x4_CreateOrtho( projection, 0, screen->width, screen->height, 0, -99999, 99999 );
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( projection );
+	Matrix4x4_LoadIdentity( modelview );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( modelview );
+	return false;
+}
+#endif
+
 /*
 ================
 GL_ApplyBloom
@@ -2808,6 +2998,9 @@ version 2, or (at your option) any later version. See the bloom port note.
 */
 void GL_ApplyBloom( void )
 {
+	s_postfxBloomPrepared = false;
+	s_postfxBloomIntensity = 0.0f;
+
 	const gl_rendertarget_t *screen = &tr.targets.screen;
 	gl_rendertarget_t *bright = &tr.targets.bloom[0];
 	gl_rendertarget_t *blur = &tr.targets.bloom[1];
@@ -2859,10 +3052,21 @@ void GL_ApplyBloom( void )
 	GL_DrawTargetQuad( blur, 0, 0, bright->width, bright->height, GL_LINEAR, 1.0f );
 	GL_SetBloomEffect( false, 0.0f, 0.0f, 0.0f, 0.0f );
 
-	/* Final additive composite over the completed scene. */
-	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
-	GL_DrawBloomComposite( bright, screen->width, screen->height, intensity );
-	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	/*
+	 * Defer the additive composite when temporal feedback can share its
+	 * full-resolution draw. Bloom extraction and both blur axes stay unchanged.
+	 */
+	if( r_temporal_feedback.value > 0.0001f && GL_PostFXCombineAvailable() )
+	{
+		s_postfxBloomPrepared = true;
+		s_postfxBloomIntensity = intensity;
+	}
+	else
+	{
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+		GL_DrawBloomComposite( bright, screen->width, screen->height, intensity );
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	}
 
 bloom_cleanup:
 	GL_SetBloomEffect( false, 0.0f, 0.0f, 0.0f, 0.0f );
@@ -3095,6 +3299,9 @@ static void GL_FreeFilmGrainResources( void )
 {
 	GL_FreeRenderTarget( &tr.targets.film_grain_source );
 	s_filmGrainSourceFailed = false;
+	s_postfxScratchValid = false;
+	s_postfxBloomPrepared = false;
+	s_postfxBloomIntensity = 0.0f;
 #if XASH_GL_STATIC
 	if( s_filmGrainProgram && GL_Support( GL_SHADER_OBJECTS_EXT ))
 		pglDeleteObjectARB( s_filmGrainProgram );
@@ -3129,22 +3336,34 @@ void GL_ApplyFilmGrain( void )
 	matrix4x4 modelview;
 
 	if( r_film_grain.value <= 0.0001f || strength <= 0.0001f )
+	{
+		GL_CommitPostFXScratchToScreen();
 		return;
+	}
 
 	if( !GL_RenderTargetsActive() || !screen->fbo || !screen->texnum ||
 		!source->fbo || !source->texnum || s_filmGrainSourceFailed )
+	{
+		GL_CommitPostFXScratchToScreen();
 		return;
+	}
 
 #if XASH_GL_STATIC
 	if( !GL_EnsureFilmGrainProgram() )
+	{
+		GL_CommitPostFXScratchToScreen();
 		return;
+	}
 #endif
 
-	/* Snapshot the completed scene before sampling it in the density pass. */
-	GL_BindScreenTarget();
-	GL_BlitTarget(
-		screen, source->fbo, 0, 0,
-		screen->width, screen->height, GL_NEAREST );
+	/* Reuse the combined compositor output when it already contains this frame. */
+	if( !s_postfxScratchValid )
+	{
+		GL_BindScreenTarget();
+		GL_BlitTarget(
+			screen, source->fbo, 0, 0,
+			screen->width, screen->height, GL_NEAREST );
+	}
 	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
 
 	GL_Bind( XASH_TEXTURE0, source->texnum );
@@ -3157,6 +3376,7 @@ void GL_ApplyFilmGrain( void )
 	{
 		GL_CleanupAllTextureUnits();
 		GL_SelectTexture( XASH_TEXTURE0 );
+		GL_CommitPostFXScratchToScreen();
 		return;
 	}
 #endif
@@ -3215,6 +3435,7 @@ void GL_ApplyFilmGrain( void )
 	pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
 	GL_CleanupAllTextureUnits();
 	GL_SelectTexture( XASH_TEXTURE0 );
+	s_postfxScratchValid = false;
 }
 
 
