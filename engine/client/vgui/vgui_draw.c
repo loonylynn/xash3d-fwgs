@@ -58,6 +58,7 @@ static vgui_static_t vgui = {
 	false, -1
 };
 static CVAR_DEFINE_AUTO( vgui_utf8, "0", FCVAR_ARCHIVE, "enable utf-8 support for vgui text" );
+static CVAR_DEFINE_AUTO( ui_vgui_title, "0", FCVAR_ARCHIVE, "display the game title as text in the main menu" );
 static CVAR_DEFINE_AUTO( vgui_key_layout, "1", FCVAR_ARCHIVE, "translate keys sent to vgui through the keyboard layout, like GoldSrc does, so text entries type what's on the keycap" );
 
 static void GAME_EXPORT VGUI_DrawInit( void )
@@ -733,7 +734,7 @@ void VGui_Paint( void )
 
 void VGui_PaintMenu( void )
 {
-	if( vgui.dllFuncs.MenuPaint && UI_IsVisible() && cls.key_dest != key_console )
+	if( ui_vgui_title.value != 0.0f && vgui.dllFuncs.MenuPaint && UI_IsVisible() && cls.key_dest != key_console )
 	{
 		vgui.dllFuncs.MenuPaint();
 
