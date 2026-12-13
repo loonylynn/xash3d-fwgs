@@ -297,6 +297,8 @@
 "    vec3 composedColor = sceneColor.rgb;\n"
 "    if (uPostFXBloomIntensity > 0.0001)\n"
 "        composedColor += texture(uPostFXBloom, vTexCoord0).rgb * uPostFXBloomIntensity;\n"
+"    /* Match the LDR screen target's clipping after the old bloom pass. */\n"
+"    composedColor = clamp(composedColor, vec3(0.0), vec3(1.0));\n"
 "    if (uPostFXHistoryStrength > 0.0001)\n"
 "        composedColor = mix(composedColor, texture(uPostFXHistory, vTexCoord0).rgb, uPostFXHistoryStrength);\n"
 "    oFragColor = vec4(composedColor, sceneColor.a);\n"
