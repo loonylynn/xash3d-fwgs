@@ -393,6 +393,17 @@ static void UI_ConvertGameInfo( gameinfo2_t *out, const gameinfo_t *in )
 
 	out->gamemode = in->gamemode;
 
+	Q_strncpy( out->menu_title, in->menu_title, sizeof( out->menu_title ));
+	Q_strncpy( out->menu_title2, in->menu_title2, sizeof( out->menu_title2 ));
+	Q_strncpy( out->menu_title_color, in->menu_title_color, sizeof( out->menu_title_color ));
+	Q_strncpy( out->menu_title2_color, in->menu_title2_color, sizeof( out->menu_title2_color ));
+	out->menu_title_blur = in->menu_title_blur;
+	out->menu_title_size = in->menu_title_size;
+	out->menu_title_x = in->menu_title_x;
+	out->menu_title_y = in->menu_title_y;
+	out->menu_title2_x = in->menu_title2_x;
+	out->menu_title2_y = in->menu_title2_y;
+
 	if( in->nomodels )
 		SetBits( out->flags, GFL_NOMODELS );
 	if( in->noskills )
@@ -1268,7 +1279,8 @@ static char *pfnParseFileSafe( char *data, char *buf, const int size, unsigned i
 
 static gameinfo2_t *pfnGetGameInfo( int gi_version )
 {
-	if( gi_version != gameui.gameInfo.gi_version )
+	// Version 3 appends fields, preserving the version-2 structure prefix.
+	if( gi_version < 2 || gi_version > gameui.gameInfo.gi_version )
 		return NULL;
 
 	return &gameui.gameInfo;
@@ -1282,7 +1294,8 @@ static gameinfo2_t *pfnGetModInfo( int gi_version, int i )
 	if( !gameui.modsInfo )
 		UI_GetModsInfo();
 
-	if( gi_version != gameui.modsInfo[i].gi_version )
+	// Version 3 appends fields, preserving the version-2 structure prefix.
+	if( gi_version < 2 || gi_version > gameui.modsInfo[i].gi_version )
 		return NULL;
 
 	return &gameui.modsInfo[i];
