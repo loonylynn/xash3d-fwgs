@@ -76,6 +76,8 @@ typedef struct
 	GLint utex1;
 	GLint u3point;
 	int u3point_value;
+	GLint uAnisotropy;
+	GLfloat uAnisotropy_value;
 	GLint ufilmGrainStrength;
 	GLint ufilmGrainSoftness;
 	GLint ufilmGrainFrame;
@@ -462,6 +464,8 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	prog->utex1  = pglGetUniformLocationARB( glprog, "uTex1" );
 	prog->u3point = pglGetUniformLocationARB( glprog, "u3PointMode" );
 	prog->u3point_value = -1;
+	prog->uAnisotropy = pglGetUniformLocationARB( glprog, "uAnisotropy" );
+	prog->uAnisotropy_value = -1.0f;
 	prog->ufilmGrainStrength = pglGetUniformLocationARB( glprog, "uFilmGrainStrength" );
 	prog->ufilmGrainSoftness = pglGetUniformLocationARB( glprog, "uFilmGrainSoftness" );
 	prog->ufilmGrainFrame = pglGetUniformLocationARB( glprog, "uFilmGrainFrame" );
@@ -595,6 +599,23 @@ static gl2wrap_prog_t *GL2_SetProg( const GLuint flags )
 			{
 				pglUniform1iARB( prog->u3point, mode );
 				prog->u3point_value = mode;
+			}
+		}
+		if( prog->uAnisotropy >= 0 )
+		{
+			float anisotropy = 1.0f;
+			if( GL_Support( GL_ANISOTROPY_EXT ))
+			{
+				float maxAnisotropy = glConfig.max_texture_anisotropy;
+				if( maxAnisotropy > 16.0f )
+					maxAnisotropy = 16.0f;
+				if( maxAnisotropy > 1.0f )
+					anisotropy = bound( 1.0f, gl_texture_anisotropy.value, maxAnisotropy );
+			}
+			if( anisotropy != prog->uAnisotropy_value )
+			{
+				pglUniform1fARB( prog->uAnisotropy, anisotropy );
+				prog->uAnisotropy_value = anisotropy;
 			}
 		}
 		if( FBitSet( prog->flags, BIT( GL2_FLAG_FILM_GRAIN )))
