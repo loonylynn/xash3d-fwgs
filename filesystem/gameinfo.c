@@ -150,6 +150,28 @@ static qboolean FS_WriteGameInfo( const char *filepath, const gameinfo_t *GameIn
 	if( GameInfo->autosave_aged_count != SAVE_AGED_COUNT )
 		FS_Printf( f, "autosave_aged_count\t\t%d\n", GameInfo->autosave_aged_count );
 
+	// MainUI text title settings.
+	if( GameInfo->menu_title[0] )
+	{
+		FS_Printf( f, "menu_title\t\t\"%s\"\n", GameInfo->menu_title );
+		if( GameInfo->menu_title2[0] )
+			FS_Printf( f, "menu_title2\t\t\"%s\"\n", GameInfo->menu_title2 );
+		FS_Printf( f, "menu_title_color\t\t%s\n", GameInfo->menu_title_color );
+		FS_Printf( f, "menu_title2_color\t\t%s\n", GameInfo->menu_title2_color );
+		if( GameInfo->menu_title_blur != 1 )
+			FS_Printf( f, "menu_title_blur\t\t%d\n", GameInfo->menu_title_blur );
+		if( GameInfo->menu_title_size != 36 )
+			FS_Printf( f, "menu_title_size\t\t%d\n", GameInfo->menu_title_size );
+		if( GameInfo->menu_title_x != 53 )
+			FS_Printf( f, "menu_title_x\t\t%d\n", GameInfo->menu_title_x );
+		if( GameInfo->menu_title_y != 190 )
+			FS_Printf( f, "menu_title_y\t\t%d\n", GameInfo->menu_title_y );
+		if( GameInfo->menu_title2_x != 291 )
+			FS_Printf( f, "menu_title2_x\t\t%d\n", GameInfo->menu_title2_x );
+		if( GameInfo->menu_title2_y != 207 )
+			FS_Printf( f, "menu_title2_y\t\t%d\n", GameInfo->menu_title2_y );
+	}
+
 	// HL25 compatibility
 	if( GameInfo->animated_title )
 		FS_Printf( f, "animated_title\t\t%i\n", GameInfo->animated_title );
@@ -218,6 +240,15 @@ static void FS_InitGameInfo( gameinfo_t *GameInfo, const char *gamedir, qboolean
 
 	GameInfo->quicksave_aged_count = SAVE_AGED_COUNT;
 	GameInfo->autosave_aged_count  = SAVE_AGED_COUNT;
+
+	Q_strncpy( GameInfo->menu_title_color, "#FFFFFF", sizeof( GameInfo->menu_title_color ));
+	Q_strncpy( GameInfo->menu_title2_color, "#FFFFFF", sizeof( GameInfo->menu_title2_color ));
+	GameInfo->menu_title_blur = 1;
+	GameInfo->menu_title_size = 36;
+	GameInfo->menu_title_x = 53;
+	GameInfo->menu_title_y = 190;
+	GameInfo->menu_title2_x = 291;
+	GameInfo->menu_title2_y = 207;
 }
 
 static void FS_ParseGenericGameInfo( gameinfo_t *GameInfo, const char *buf, const qboolean isGameInfo )
@@ -369,6 +400,53 @@ static void FS_ParseGenericGameInfo( gameinfo_t *GameInfo, const char *buf, cons
 		{
 			pfile = COM_ParseFile( pfile, token, sizeof( token ));
 			GameInfo->animated_title = Q_atoi( token ) ? true : false;
+		}
+		// MainUI text title settings.
+		else if( !Q_stricmp( token, "menu_title" ))
+		{
+			pfile = COM_ParseFile( pfile, GameInfo->menu_title, sizeof( GameInfo->menu_title ));
+		}
+		else if( !Q_stricmp( token, "menu_title2" ))
+		{
+			pfile = COM_ParseFile( pfile, GameInfo->menu_title2, sizeof( GameInfo->menu_title2 ));
+		}
+		else if( !Q_stricmp( token, "menu_title_color" ))
+		{
+			pfile = COM_ParseFile( pfile, GameInfo->menu_title_color, sizeof( GameInfo->menu_title_color ));
+		}
+		else if( !Q_stricmp( token, "menu_title2_color" ))
+		{
+			pfile = COM_ParseFile( pfile, GameInfo->menu_title2_color, sizeof( GameInfo->menu_title2_color ));
+		}
+		else if( !Q_stricmp( token, "menu_title_blur" ))
+		{
+			pfile = COM_ParseFile( pfile, token, sizeof( token ));
+			GameInfo->menu_title_blur = bound( 0, Q_atoi( token ), 4 );
+		}
+		else if( !Q_stricmp( token, "menu_title_size" ))
+		{
+			pfile = COM_ParseFile( pfile, token, sizeof( token ));
+			GameInfo->menu_title_size = bound( 16, Q_atoi( token ), 96 );
+		}
+		else if( !Q_stricmp( token, "menu_title_x" ))
+		{
+			pfile = COM_ParseFile( pfile, token, sizeof( token ));
+			GameInfo->menu_title_x = bound( -640, Q_atoi( token ), 1280 );
+		}
+		else if( !Q_stricmp( token, "menu_title_y" ))
+		{
+			pfile = COM_ParseFile( pfile, token, sizeof( token ));
+			GameInfo->menu_title_y = bound( -480, Q_atoi( token ), 960 );
+		}
+		else if( !Q_stricmp( token, "menu_title2_x" ))
+		{
+			pfile = COM_ParseFile( pfile, token, sizeof( token ));
+			GameInfo->menu_title2_x = bound( -640, Q_atoi( token ), 1280 );
+		}
+		else if( !Q_stricmp( token, "menu_title2_y" ))
+		{
+			pfile = COM_ParseFile( pfile, token, sizeof( token ));
+			GameInfo->menu_title2_y = bound( -480, Q_atoi( token ), 960 );
 		}
 		// only for gameinfo
 		else if( isGameInfo )
