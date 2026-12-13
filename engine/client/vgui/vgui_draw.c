@@ -23,7 +23,6 @@ GNU General Public License for more details.
 #include "input.h"
 #include "platform/platform.h"
 
-extern const char *FS_GetGameTitle( int line );
 
 #define VGUI_MAX_TEXTURES 1024
 

@@ -165,6 +165,11 @@ void FS_LoadGameInfo( void )
 	g_fsapi.LoadGameInfo( FS_MountFlags(), ui_language.string );
 }
 
+const char *FS_GetGameTitle( int line )
+{
+	return g_fsapi.GetGameTitle ? g_fsapi.GetGameTitle( line ) : "";
+}
+
 static void FS_ClearPaths_f( void )
 {
 	FS_ClearSearchPath();

@@ -426,6 +426,7 @@ byte *FS_LoadDirectFile( const char *path, fs_offset_t *filesizeptr )
 	MALLOC_LIKE( _Mem_Free, 1 ) WARN_UNUSED_RESULT;
 void FS_Rescan_f( void );
 void FS_LoadGameInfo( void );
+const char *FS_GetGameTitle( int line );
 void FS_SaveVFSConfig( void );
 
 //

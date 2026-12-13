@@ -31,8 +31,8 @@ extern "C"
 {
 #endif // __cplusplus
 
-#define FS_API_VERSION 6 // not stable yet!
-#define FS_API_CREATEINTERFACE_TAG   "XashFileSystem006" // follow FS_API_VERSION!!!
+#define FS_API_VERSION 7 // not stable yet!
+#define FS_API_CREATEINTERFACE_TAG   "XashFileSystem007" // follow FS_API_VERSION!!!
 #define FILESYSTEM_INTERFACE_VERSION "VFileSystem009" // never change this!
 
 // search path flags
@@ -243,6 +243,9 @@ typedef struct fs_api_t
 
 	void (*MakeGameInfo)( void );
 	void (*FindFile_f)( const char *filename );
+
+	// menu metadata
+	const char *(*GetGameTitle)( int line );
 } fs_api_t;
 
 typedef struct fs_interface_t
