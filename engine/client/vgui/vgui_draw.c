@@ -306,6 +306,7 @@ void VGui_RegisterCvars( void )
 {
 	Cvar_RegisterVariable( &vgui_utf8 );
 	Cvar_RegisterVariable( &vgui_key_layout );
+	Cvar_RegisterVariable( &ui_vgui_title );
 }
 
 static const legacy_vguiapi_t gLegacyEngfuncs =
