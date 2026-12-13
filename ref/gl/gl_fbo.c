@@ -40,6 +40,9 @@ static GLint s_temporalLocDepthTolerance = -1;
 #define TEMPORAL_VIEWMODEL_STENCIL_BIT 0x01u
 
 static qboolean s_filmGrainSourceFailed;
+static qboolean s_postfxBloomPrepared;
+static float s_postfxBloomIntensity;
+static qboolean s_postfxScratchValid;
 
 typedef struct
 {
@@ -95,6 +98,11 @@ static GLint s_filmGrainLocScene = -1;
 #endif
 
 static void GL_FreeTemporalProgram( void );
+static void GL_FreeHDRResources( void );
+#if !XASH_GL_STATIC
+static qboolean GL_EnsureHDRResources( int width, int height );
+static qboolean GL_RenderHDRToScreen( void );
+#endif
 static void GL_FreeTemporalResources( void );
 static void GL_FreeClassicDOFResources( void );
 static void GL_FreeFilmGrainResources( void );
@@ -106,6 +114,14 @@ static void GL_FreeBloomProgram( void );
 static qboolean GL_EnsureClassicDOFSource( int width, int height );
 static qboolean GL_EnsureFilmGrainSource( int width, int height );
 static void GL_TemporalDebugDrainErrors( const char *stage, unsigned int stageBit );
+static void GL_DrawTargetQuad( const gl_rendertarget_t *rt, int x, int y, int width, int height, GLint filter, float alpha );
+static void GL_DrawBloomComposite( const gl_rendertarget_t *source, int width, int height, float intensity );
+static qboolean GL_PostFXCombineAvailable( void );
+static qboolean GL_PostFXFilmGrainEnabled( void );
+static void GL_CommitPostFXScratchToScreen( void );
+#if !XASH_GL_STATIC
+static qboolean GL_ApplyCombinedPostFX( float strength );
+#endif
 
 static void GL_FreeRenderTarget( gl_rendertarget_t *target )
 {
@@ -191,12 +207,16 @@ static qboolean GL_CreateRenderTarget( gl_rendertarget_t *rt, const char *name, 
 
 	if( !FBitSet( flags, RT_COLOR_TEXTURE ))
 	{
-		rt->color = GL_CreateRenderbuffer( GL_RGBA8, width, height, samples );
+		GLenum colorFormat = FBitSet( flags, RT_FLOAT_COLOR ) ? GL_RGBA16F_ARB : GL_RGBA8;
+		rt->color = GL_CreateRenderbuffer( colorFormat, width, height, samples );
 		pglFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rt->color );
 	}
 	else
 	{
-		rt->texnum = GL_CreateTexture( name, width, height, NULL, TF_NOMIPMAP|TF_CLAMP|TF_HAS_ALPHA );
+		int textureFlags = TF_NOMIPMAP|TF_CLAMP|TF_HAS_ALPHA;
+		if( FBitSet( flags, RT_FLOAT_COLOR ))
+			SetBits( textureFlags, TF_ARB_16BIT|TF_ARB_FLOAT );
+		rt->texnum = GL_CreateTexture( name, width, height, NULL, textureFlags );
 		if( !rt->texnum )
 		{
 			gEngfuncs.Con_Printf( S_ERROR "%s: can't create %dx%d color texture for %s\n", __func__, width, height, name );
@@ -245,6 +265,200 @@ static qboolean GL_CreateRenderTarget( gl_rendertarget_t *rt, const char *name, 
 	return true;
 }
 
+
+static void GL_HDRClearExposure( const gl_rendertarget_t *target )
+{
+	GLint oldFramebuffer = 0;
+	GLint oldViewport[4];
+	GLfloat oldClearColor[4];
+	GLboolean oldColorMask[4];
+	GLboolean oldScissor = pglIsEnabled( GL_SCISSOR_TEST );
+
+	pglGetIntegerv( GL_FRAMEBUFFER_BINDING, &oldFramebuffer );
+	pglGetIntegerv( GL_VIEWPORT, oldViewport );
+	pglGetFloatv( GL_COLOR_CLEAR_VALUE, oldClearColor );
+	pglGetBooleanv( GL_COLOR_WRITEMASK, oldColorMask );
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, target->fbo );
+	pglViewport( 0, 0, 1, 1 );
+	pglDisable( GL_SCISSOR_TEST );
+	pglColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+	pglClearColor( 1.0f, 1.0f, 1.0f, 1.0f );
+	pglClear( GL_COLOR_BUFFER_BIT );
+
+	pglClearColor( oldClearColor[0], oldClearColor[1], oldClearColor[2], oldClearColor[3] );
+	pglColorMask( oldColorMask[0], oldColorMask[1], oldColorMask[2], oldColorMask[3] );
+	if( oldScissor ) pglEnable( GL_SCISSOR_TEST );
+	else pglDisable( GL_SCISSOR_TEST );
+	pglViewport( oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3] );
+	pglBindFramebuffer( GL_FRAMEBUFFER, oldFramebuffer );
+}
+
+static void GL_FreeHDRResources( void )
+{
+	for( int i = 0; i < MAX_HDR_LUMINANCE_LEVELS; ++i )
+		GL_FreeRenderTarget( &tr.targets.hdr_luminance[i] );
+
+	GL_FreeRenderTarget( &tr.targets.hdr_exposure[0] );
+	GL_FreeRenderTarget( &tr.targets.hdr_exposure[1] );
+
+	tr.targets.hdr_luminance_count = 0;
+	tr.targets.hdr_exposure_index = 0;
+	tr.targets.hdr_active = false;
+}
+
+#if !XASH_GL_STATIC
+static qboolean GL_EnsureHDRResources( int width, int height )
+{
+	int levelWidth = Q_max( 1, width / 8 );
+	int levelHeight = Q_max( 1, height / 8 );
+	char targetName[64];
+
+	if( width < 1 || height < 1 )
+		return false;
+
+	GL_FreeHDRResources();
+
+	while( tr.targets.hdr_luminance_count < MAX_HDR_LUMINANCE_LEVELS )
+	{
+		const int level = tr.targets.hdr_luminance_count;
+		Q_snprintf( targetName, sizeof( targetName ), "*fbo_hdr_luminance_%d", level );
+		if( !GL_CreateRenderTarget( &tr.targets.hdr_luminance[level], targetName,
+			levelWidth, levelHeight, 0, (rt_flags_t)( RT_COLOR_TEXTURE | RT_FLOAT_COLOR )))
+			goto fail;
+
+		++tr.targets.hdr_luminance_count;
+		if( levelWidth == 1 && levelHeight == 1 )
+			break;
+
+		levelWidth = Q_max( 1, ( levelWidth + 1 ) / 2 );
+		levelHeight = Q_max( 1, ( levelHeight + 1 ) / 2 );
+	}
+
+	if( tr.targets.hdr_luminance_count < 1 ||
+		tr.targets.hdr_luminance[tr.targets.hdr_luminance_count - 1].width != 1 ||
+		tr.targets.hdr_luminance[tr.targets.hdr_luminance_count - 1].height != 1 )
+		goto fail;
+
+	for( int i = 0; i < 2; ++i )
+	{
+		Q_snprintf( targetName, sizeof( targetName ), "*fbo_hdr_exposure_%d", i );
+		if( !GL_CreateRenderTarget( &tr.targets.hdr_exposure[i], targetName,
+			1, 1, 0, (rt_flags_t)( RT_COLOR_TEXTURE | RT_FLOAT_COLOR )))
+			goto fail;
+		GL_HDRClearExposure( &tr.targets.hdr_exposure[i] );
+	}
+
+	tr.targets.hdr_exposure_index = 0;
+	tr.targets.hdr_active = true;
+	return true;
+
+fail:
+	GL_FreeHDRResources();
+	return false;
+}
+
+static GLuint GL_HDRTextureObject( const gl_rendertarget_t *target )
+{
+	gl_texture_t *texture = target && target->texnum ? R_GetTexture( target->texnum ) : NULL;
+	return texture ? texture->texnum : 0;
+}
+
+static qboolean GL_RenderHDRToScreen( void )
+{
+	const gl_rendertarget_t *scene = &tr.targets.scene;
+	const gl_rendertarget_t *screen = &tr.targets.screen;
+	const GLint filter = gl_fbo_nearest.value ? GL_NEAREST : GL_LINEAR;
+
+	if( !tr.targets.hdr_active || tr.targets.hdr_failed ||
+		tr.targets.hdr_luminance_count < 1 ||
+		!tr.targets.hdr_exposure[0].fbo || !tr.targets.hdr_exposure[1].fbo )
+		return false;
+
+	// Stage 0: extract weighted luminance from the FP16 scene into a reduced
+	// resolution floating-point target. Stage 1 then reduces to a 1x1 average.
+	gl_rendertarget_t *firstLevel = &tr.targets.hdr_luminance[0];
+	pglBindFramebuffer( GL_FRAMEBUFFER, firstLevel->fbo );
+	if( !GL2_SetHDREffect( true, 0, 0,
+		1.0f / (float)Q_max( scene->width, 1 ),
+		1.0f / (float)Q_max( scene->height, 1 ),
+		(float)tr.frametime, r_hdr_key.value, r_hdr_exposure_bias.value,
+		r_hdr_exposure_min.value, r_hdr_exposure_max.value,
+		r_hdr_adapt_dark.value, r_hdr_adapt_bright.value,
+		r_hdr_adaptation.value > 0.0f ))
+		return false;
+	GL_DrawTargetQuad( scene, 0, 0, firstLevel->width, firstLevel->height, GL_LINEAR, 1.0f );
+	GL2_SetHDREffect( false, 0, 0, 0, 0, 0, 1, 1, 0.01f, 1, 0.6f, 1.6f, false );
+
+	for( int i = 1; i < tr.targets.hdr_luminance_count; ++i )
+	{
+		const gl_rendertarget_t *source = &tr.targets.hdr_luminance[i - 1];
+		gl_rendertarget_t *destination = &tr.targets.hdr_luminance[i];
+
+		pglBindFramebuffer( GL_FRAMEBUFFER, destination->fbo );
+		if( !GL2_SetHDREffect( true, 1, 0,
+			1.0f / (float)Q_max( source->width, 1 ),
+			1.0f / (float)Q_max( source->height, 1 ),
+			(float)tr.frametime, r_hdr_key.value, r_hdr_exposure_bias.value,
+			r_hdr_exposure_min.value, r_hdr_exposure_max.value,
+			r_hdr_adapt_dark.value, r_hdr_adapt_bright.value,
+			r_hdr_adaptation.value > 0.0f ))
+		{
+			pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+			return false;
+		}
+		GL_DrawTargetQuad( source, 0, 0, destination->width, destination->height, GL_LINEAR, 1.0f );
+		GL2_SetHDREffect( false, 0, 0, 0, 0, 0, 1, 1, 0.01f, 1, 0.6f, 1.6f, false );
+	}
+
+	// Adapt exposure from the previous frame using PrimeXT's EV100 calculation
+	// and asymmetric dark/bright transition speeds.
+	const int previousIndex = tr.targets.hdr_exposure_index;
+	const int nextIndex = 1 - previousIndex;
+	const gl_rendertarget_t *lastLuminance = &tr.targets.hdr_luminance[tr.targets.hdr_luminance_count - 1];
+	const GLuint previousExposure = GL_HDRTextureObject( &tr.targets.hdr_exposure[previousIndex] );
+	if( !previousExposure )
+	{
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+		return false;
+	}
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, tr.targets.hdr_exposure[nextIndex].fbo );
+	if( !GL2_SetHDREffect( true, 2, previousExposure, 0, 0,
+		(float)tr.frametime, r_hdr_key.value, r_hdr_exposure_bias.value,
+		r_hdr_exposure_min.value, r_hdr_exposure_max.value,
+		r_hdr_adapt_dark.value, r_hdr_adapt_bright.value,
+		r_hdr_adaptation.value > 0.0f ))
+	{
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+		return false;
+	}
+	GL_DrawTargetQuad( lastLuminance, 0, 0, 1, 1, GL_NEAREST, 1.0f );
+	GL2_SetHDREffect( false, 0, 0, 0, 0, 0, 1, 1, 0.01f, 1, 0.6f, 1.6f, false );
+	tr.targets.hdr_exposure_index = nextIndex;
+
+	// Stage 3: tone-map the HDR scene to the ordinary 8-bit screen target.
+	const GLuint currentExposure = GL_HDRTextureObject( &tr.targets.hdr_exposure[nextIndex] );
+	if( !currentExposure )
+	{
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+		return false;
+	}
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	if( !GL2_SetHDREffect( true, 3, currentExposure, 0, 0,
+		(float)tr.frametime, r_hdr_key.value, r_hdr_exposure_bias.value,
+		r_hdr_exposure_min.value, r_hdr_exposure_max.value,
+		r_hdr_adapt_dark.value, r_hdr_adapt_bright.value,
+		r_hdr_adaptation.value > 0.0f ))
+		return false;
+
+	GL_DrawTargetQuad( scene, 0, 0, screen->width, screen->height, filter, 1.0f );
+	GL2_SetHDREffect( false, 0, 0, 0, 0, 0, 1, 1, 0.01f, 1, 0.6f, 1.6f, false );
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	return true;
+}
+#endif
 
 
 static qboolean GL_EnsureShadowMap( int size )
@@ -683,6 +897,7 @@ static qboolean GL_EnsureFilmGrainSource( int width, int height )
 		source->width == width && source->height == height )
 		return true;
 
+	s_postfxScratchValid = false;
 	GL_FreeRenderTarget( source );
 
 	if( !GL_CreateRenderTarget(
@@ -887,6 +1102,7 @@ void GL_FreeRenderTargets( void )
 	GL_FreeFilmGrainResources();
 	GL_FreeClassicDOFResources();
 	GL_FreeTemporalResources();
+	GL_FreeHDRResources();
 	GL_FreeRenderTarget( &tr.targets.msaa );
 	GL_FreeRenderTarget( &tr.targets.scene );
 	GL_FreeRenderTarget( &tr.targets.screen );
@@ -970,11 +1186,27 @@ void GL_CheckRenderTargets( void )
 	qboolean grainWanted = r_film_grain.value > 0.0001f;
 	qboolean bloomWanted = r_bloom.value > 0.0001f;
 #if !XASH_GL_STATIC
+	if( FBitSet( gl_hdr.flags, FCVAR_CHANGED ))
+	{
+		ClearBits( gl_hdr.flags, FCVAR_CHANGED );
+		tr.targets.hdr_failed = false;
+	}
+	qboolean hdrWanted = gl_hdr.value > 0.0001f && !tr.targets.hdr_failed;
+	if( hdrWanted && ( !GL_Support( GL_FRAMEBUFFER_OBJECT_EXT ) ||
+		!GL_Support( GL_ARB_TEXTURE_FLOAT_EXT ) ||
+		!GL_Support( GL_SHADER_OBJECTS_EXT ) ||
+		!GL_Support( GL_SHADER_GLSL100_EXT ) || glConfig.max_teximage_units < 2 ))
+	{
+		gEngfuncs.Con_Printf( S_WARN "HDR requires framebuffer objects, floating-point textures, GLSL shaders and two texture units; using LDR rendering\n" );
+		tr.targets.hdr_failed = true;
+		hdrWanted = false;
+	}
 	qboolean sunshaftsWanted = r_sunshafts.value > 0.0001f && r_sunshafts_strength.value > 0.0001f;
 #else
+	qboolean hdrWanted = false;
 	qboolean sunshaftsWanted = false;
 #endif
-	qboolean wanted = scale != 1.0f || blurWanted || dofWanted || grainWanted || bloomWanted || sunshaftsWanted;
+	qboolean wanted = scale != 1.0f || blurWanted || dofWanted || grainWanted || bloomWanted || sunshaftsWanted || hdrWanted;
 
 	GL_GetWindowSize( &width, &height );
 	const int bloomHeight = Q_min( height, Q_max( 1, Q_rint( r_bloom_resolution.value * 0.75f )));
@@ -988,7 +1220,11 @@ void GL_CheckRenderTargets( void )
 	if( !dofWanted )
 		GL_FreeClassicDOFResources();
 
-	if( !grainWanted )
+	qboolean combineScratchWanted = r_postfx_combine.value > 0.0001f &&
+		(( blurWanted && ( grainWanted || bloomWanted )) ||
+		 ( grainWanted && bloomWanted ));
+
+	if( !grainWanted && !combineScratchWanted )
 		GL_FreeFilmGrainResources();
 
 	if( !bloomWanted )
@@ -1019,13 +1255,14 @@ void GL_CheckRenderTargets( void )
 
 	if( GL_RenderTargetsActive( ) && tr.targets.scene.width == scene_width && tr.targets.scene.height == scene_height
 		&& tr.targets.screen.width == width && tr.targets.screen.height == height
-		&& tr.targets.msaa.samples == samples )
+		&& tr.targets.msaa.samples == samples
+		&& tr.targets.hdr_active == hdrWanted )
 	{
 	        if( blurWanted )
 	        	GL_EnsureTemporalHistory( width, height );
 		if( dofWanted )
 			GL_EnsureClassicDOFSource( scene_width, scene_height );
-		if( grainWanted )
+		if( grainWanted || combineScratchWanted )
 			GL_EnsureFilmGrainSource( width, height );
 		if( bloomWanted )
 			GL_EnsureBloomResources( bloomWidth, bloomHeight );
@@ -1044,31 +1281,76 @@ void GL_CheckRenderTargets( void )
 	if( tr.targets.failed )
 		return;
 
-	if( samples && !GL_CreateRenderTarget( &tr.targets.msaa, "*fbo_msaa", scene_width, scene_height, samples, RT_DEPTH ))
+
+	rt_flags_t msaa_flags = RT_DEPTH;
+	if( hdrWanted )
+		SetBits( msaa_flags, RT_FLOAT_COLOR );
+	if( samples && !GL_CreateRenderTarget( &tr.targets.msaa, "*fbo_msaa", scene_width, scene_height, samples, msaa_flags ))
 	{
 		gEngfuncs.Con_Printf( S_WARN "r_scene_scale: can't create %dx multisampled render target, continuing without\n", samples );
 		samples = 0;
 	}
 
 	rt_flags_t scene_flags = RT_COLOR_TEXTURE;
-
+	if( hdrWanted )
+		SetBits( scene_flags, RT_FLOAT_COLOR );
 	if( !samples )
 		SetBits( scene_flags, RT_DEPTH );
 
-	if( !GL_CreateRenderTarget( &tr.targets.scene, "*fbo_scene", scene_width, scene_height, 0, scene_flags )
-		|| !GL_CreateRenderTarget( &tr.targets.screen, "*fbo_screen", width, height, 0, RT_COLOR_TEXTURE|RT_DEPTH ))
+	if( !GL_CreateRenderTarget( &tr.targets.scene, "*fbo_scene", scene_width, scene_height, 0, scene_flags ))
+	{
+		if( hdrWanted )
+		{
+			// Some drivers expose float textures but reject the selected FP16
+			// framebuffer format. Fall back cleanly to the normal RGBA8 scene.
+			tr.targets.hdr_failed = true;
+			hdrWanted = false;
+			GL_FreeRenderTarget( &tr.targets.msaa );
+			samples = 0;
+			scene_flags = (rt_flags_t)( RT_COLOR_TEXTURE | RT_DEPTH );
+		}
+		if( !GL_CreateRenderTarget( &tr.targets.scene, "*fbo_scene", scene_width, scene_height, 0, scene_flags ))
+		{
+			GL_FreeRenderTargets();
+			tr.targets.failed = true;
+			gEngfuncs.Con_Printf( S_ERROR "r_scene_scale: can't create scene target, rendering directly to the window\n" );
+			return;
+		}
+	}
+
+	if( !GL_CreateRenderTarget( &tr.targets.screen, "*fbo_screen", width, height, 0, RT_COLOR_TEXTURE|RT_DEPTH ))
 	{
 		GL_FreeRenderTargets();
 		tr.targets.failed = true;
-		gEngfuncs.Con_Printf( S_ERROR "r_scene_scale: can't create render targets, rendering directly to the window\n" );
+		gEngfuncs.Con_Printf( S_ERROR "r_scene_scale: can't create screen target, rendering directly to the window\n" );
 		return;
 	}
+
+#if !XASH_GL_STATIC
+	if( hdrWanted && !GL_EnsureHDRResources( scene_width, scene_height ))
+	{
+		gEngfuncs.Con_Printf( S_WARN "HDR: couldn't create FP16 luminance/exposure targets; using LDR rendering\n" );
+		tr.targets.hdr_failed = true;
+		GL_FreeHDRResources();
+		GL_FreeRenderTarget( &tr.targets.msaa );
+		GL_FreeRenderTarget( &tr.targets.scene );
+		samples = 0;
+		if( !GL_CreateRenderTarget( &tr.targets.scene, "*fbo_scene", scene_width, scene_height, 0,
+			(rt_flags_t)( RT_COLOR_TEXTURE | RT_DEPTH )))
+		{
+			GL_FreeRenderTargets();
+			tr.targets.failed = true;
+			gEngfuncs.Con_Printf( S_ERROR "HDR fallback: couldn't recreate the LDR scene target\n" );
+			return;
+		}
+	}
+#endif
 
 	if( blurWanted )
 		GL_EnsureTemporalHistory( width, height );
 	if( dofWanted )
 		GL_EnsureClassicDOFSource( scene_width, scene_height );
-	if( grainWanted )
+	if( grainWanted || combineScratchWanted )
 		GL_EnsureFilmGrainSource( width, height );
 	if( bloomWanted )
 		GL_EnsureBloomResources( bloomWidth, bloomHeight );
@@ -1925,14 +2207,35 @@ void GL_BindScreenTarget( void )
 		if( tr.targets.msaa.fbo )
 			GL_BlitTarget( &tr.targets.msaa, tr.targets.scene.fbo, 0, 0, tr.targets.scene.width, tr.targets.scene.height, GL_NEAREST );
 
-		if( GL_Support( GL_FRAMEBUFFER_BLIT_EXT ))
+		qboolean hdrResolved = false;
+#if !XASH_GL_STATIC
+		if( tr.targets.hdr_active && !tr.targets.hdr_failed &&
+			!FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW | RF_DRAW_OVERVIEW ))
 		{
-			GL_BlitTarget( &tr.targets.scene, screen->fbo, 0, 0, screen->width, screen->height, filter );
+			hdrResolved = GL_RenderHDRToScreen();
+			if( !hdrResolved )
+			{
+				tr.targets.hdr_failed = true;
+				gEngfuncs.Con_Printf( S_WARN "HDR: tone-map shader failed; disabling HDR and rebuilding in LDR\n" );
+			}
 		}
-		else
+#endif
+		if( !hdrResolved )
 		{
-			pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
-			GL_DrawTargetQuad( &tr.targets.scene, 0, 0, screen->width, screen->height, filter, 1.0f );
+			if( tr.targets.hdr_active )
+			{
+				pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+				GL_DrawTargetQuad( &tr.targets.scene, 0, 0, screen->width, screen->height, filter, 1.0f );
+			}
+			else if( GL_Support( GL_FRAMEBUFFER_BLIT_EXT ))
+			{
+				GL_BlitTarget( &tr.targets.scene, screen->fbo, 0, 0, screen->width, screen->height, filter );
+			}
+			else
+			{
+				pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+				GL_DrawTargetQuad( &tr.targets.scene, 0, 0, screen->width, screen->height, filter, 1.0f );
+			}
 		}
 
 		glState.sceneTargetDrawn = false;
@@ -1957,7 +2260,6 @@ void GL_ApplyTemporalFeedback( void )
 	float strength = bound( 0.0f, r_temporal_feedback.value, 0.95f );
 
 	if( !GL_RenderTargetsActive() ||
-		tr.targets.history_failed ||
 		FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_ONLY_CLIENTDRAW | RF_DRAW_OVERVIEW ))
 		return;
 
@@ -1965,7 +2267,30 @@ void GL_ApplyTemporalFeedback( void )
 	// R_RenderScene has drawn the world, entities, water and first-person weapon.
 	GL_BindScreenTarget();
 
-	if( strength <= 0.0001f || !history->fbo || !history->texnum )
+#if !XASH_GL_STATIC
+	if( GL_PostFXCombineAvailable() &&
+		( s_postfxBloomPrepared ||
+			( strength > 0.0001f && GL_PostFXFilmGrainEnabled() )))
+	{
+		if( GL_ApplyCombinedPostFX( strength ))
+			return;
+	}
+#endif
+
+	// If combined-shader initialization failed, preserve the deferred bloom pass.
+	if( s_postfxBloomPrepared )
+	{
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+		GL_DrawBloomComposite(
+			&tr.targets.bloom[0], screen->width, screen->height,
+			s_postfxBloomIntensity );
+		s_postfxBloomPrepared = false;
+		s_postfxBloomIntensity = 0.0f;
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	}
+
+	if( strength <= 0.0001f || tr.targets.history_failed ||
+		!history->fbo || !history->texnum )
 		return;
 
 	// Seed history with the first complete frame. There is no valid previous
@@ -2507,6 +2832,170 @@ static void GL_DrawBloomComposite( const gl_rendertarget_t *source, int width, i
 	GL_SelectTexture( XASH_TEXTURE0 );
 }
 
+
+static qboolean GL_PostFXCombineAvailable( void )
+{
+#if !XASH_GL_STATIC
+	const qboolean temporalWanted = r_temporal_feedback.value > 0.0001f;
+	return r_postfx_combine.value > 0.0001f &&
+		glConfig.max_teximage_units >= 3 &&
+		(!temporalWanted ||
+			(!tr.targets.history_failed && tr.targets.history.fbo && tr.targets.history.texnum)) &&
+		tr.targets.film_grain_source.fbo &&
+		tr.targets.film_grain_source.texnum &&
+		!s_filmGrainSourceFailed;
+#else
+	return false;
+#endif
+}
+
+static qboolean GL_PostFXFilmGrainEnabled( void )
+{
+	return r_film_grain.value > 0.0001f &&
+		r_film_grain_strength.value > 0.0001f;
+}
+
+static void GL_CommitPostFXScratchToScreen( void )
+{
+	const gl_rendertarget_t *screen = &tr.targets.screen;
+	const gl_rendertarget_t *source = &tr.targets.film_grain_source;
+
+	if( !s_postfxScratchValid )
+		return;
+
+	if( screen->fbo && source->fbo && source->texnum )
+	{
+		if( GL_Support( GL_FRAMEBUFFER_BLIT_EXT ))
+			GL_BlitTarget( source, screen->fbo, 0, 0, screen->width, screen->height, GL_NEAREST );
+		else
+		{
+			pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+			GL_DrawTargetQuad( source, 0, 0, screen->width, screen->height, GL_NEAREST, 1.0f );
+		}
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	}
+
+	s_postfxScratchValid = false;
+}
+
+#if !XASH_GL_STATIC
+static qboolean GL_ApplyCombinedPostFX( float strength )
+{
+	const gl_rendertarget_t *screen = &tr.targets.screen;
+	gl_rendertarget_t *history = &tr.targets.history;
+	gl_rendertarget_t *scratch = &tr.targets.film_grain_source;
+	gl_rendertarget_t *bloom = &tr.targets.bloom[0];
+	const qboolean temporalEnabled = strength > 0.0001f &&
+		!tr.targets.history_failed && history->fbo && history->texnum;
+	const qboolean useBloom = s_postfxBloomPrepared &&
+		bloom->texnum && s_postfxBloomIntensity > 0.0001f;
+	const qboolean useHistory = temporalEnabled && tr.targets.history_valid;
+	const float historyStrength = useHistory ? bound( 0.0f, strength, 0.95f ) : 0.0f;
+	const float bloomIntensity = useBloom ? s_postfxBloomIntensity : 0.0f;
+	const GLuint historyTexture = temporalEnabled ? history->texnum : screen->texnum;
+	const GLuint bloomTexture = useBloom ? bloom->texnum : screen->texnum;
+	const GLint historyFilter = gl_fbo_nearest.value ? GL_NEAREST : GL_LINEAR;
+	const GLint oldCull = glState.faceCull;
+	matrix4x4 projection, modelview;
+
+	if( !screen->fbo || !screen->texnum || !scratch->fbo || !scratch->texnum ||
+		( strength > 0.0001f &&
+			( tr.targets.history_failed || !history->fbo || !history->texnum )))
+		return false;
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, scratch->fbo );
+	pglViewport( 0, 0, screen->width, screen->height );
+	Matrix4x4_CreateOrtho( projection, 0, screen->width, screen->height, 0, -99999, 99999 );
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( projection );
+	Matrix4x4_LoadIdentity( modelview );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( modelview );
+
+	GL_Cull( GL_NONE );
+	pglDisable( GL_DEPTH_TEST );
+	pglDepthMask( GL_FALSE );
+	pglDisable( GL_ALPHA_TEST );
+	pglDisable( GL_FOG );
+	pglDisable( GL_STENCIL_TEST );
+	pglDisable( GL_SCISSOR_TEST );
+	pglDisable( GL_BLEND );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+
+	GL_Bind( XASH_TEXTURE0, screen->texnum );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+	pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+
+	if( !GL2_SetPostFXCombineEffect(
+			true, historyTexture, bloomTexture,
+			bloomIntensity, historyStrength, historyFilter ))
+		goto combine_failed;
+
+	pglBegin( GL_QUADS );
+		pglTexCoord2f( 0.0f, 1.0f ); pglVertex2f( 0.0f, 0.0f );
+		pglTexCoord2f( 1.0f, 1.0f ); pglVertex2f( screen->width, 0.0f );
+		pglTexCoord2f( 1.0f, 0.0f ); pglVertex2f( screen->width, screen->height );
+		pglTexCoord2f( 0.0f, 0.0f ); pglVertex2f( 0.0f, screen->height );
+	pglEnd();
+
+	GL2_SetPostFXCombineEffect( false, 0, 0, 0.0f, 0.0f, GL_LINEAR );
+	GL_CleanupAllTextureUnits();
+	GL_SelectTexture( XASH_TEXTURE0 );
+
+	// Keep temporal history pre-grain, matching the old sequential ordering.
+	// When temporal feedback is disabled, the scratch target is only the
+	// intermediate bloom result and no history allocation or copy is needed.
+	if( temporalEnabled )
+	{
+		GL_BlitTarget(
+			scratch, history->fbo, 0, 0,
+			screen->width, screen->height, GL_NEAREST );
+		tr.targets.history_valid = true;
+	}
+
+	s_postfxBloomPrepared = false;
+	s_postfxBloomIntensity = 0.0f;
+	s_postfxScratchValid = true;
+
+	if( !GL_PostFXFilmGrainEnabled() )
+		GL_CommitPostFXScratchToScreen();
+
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	pglViewport( 0, 0, screen->width, screen->height );
+	pglDisable( GL_BLEND );
+	pglEnable( GL_DEPTH_TEST );
+	pglDepthMask( GL_TRUE );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	GL_Cull( oldCull );
+	Matrix4x4_CreateOrtho( projection, 0, screen->width, screen->height, 0, -99999, 99999 );
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( projection );
+	Matrix4x4_LoadIdentity( modelview );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( modelview );
+	return true;
+
+combine_failed:
+	GL2_SetPostFXCombineEffect( false, 0, 0, 0.0f, 0.0f, GL_LINEAR );
+	GL_CleanupAllTextureUnits();
+	GL_SelectTexture( XASH_TEXTURE0 );
+	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	pglViewport( 0, 0, screen->width, screen->height );
+	pglDisable( GL_BLEND );
+	pglEnable( GL_DEPTH_TEST );
+	pglDepthMask( GL_TRUE );
+	pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	GL_Cull( oldCull );
+	Matrix4x4_CreateOrtho( projection, 0, screen->width, screen->height, 0, -99999, 99999 );
+	pglMatrixMode( GL_PROJECTION );
+	GL_LoadMatrix( projection );
+	Matrix4x4_LoadIdentity( modelview );
+	pglMatrixMode( GL_MODELVIEW );
+	GL_LoadMatrix( modelview );
+	return false;
+}
+#endif
+
 /*
 ================
 GL_ApplyBloom
@@ -2520,6 +3009,9 @@ version 2, or (at your option) any later version. See the bloom port note.
 */
 void GL_ApplyBloom( void )
 {
+	s_postfxBloomPrepared = false;
+	s_postfxBloomIntensity = 0.0f;
+
 	const gl_rendertarget_t *screen = &tr.targets.screen;
 	gl_rendertarget_t *bright = &tr.targets.bloom[0];
 	gl_rendertarget_t *blur = &tr.targets.bloom[1];
@@ -2571,10 +3063,22 @@ void GL_ApplyBloom( void )
 	GL_DrawTargetQuad( blur, 0, 0, bright->width, bright->height, GL_LINEAR, 1.0f );
 	GL_SetBloomEffect( false, 0.0f, 0.0f, 0.0f, 0.0f );
 
-	/* Final additive composite over the completed scene. */
-	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
-	GL_DrawBloomComposite( bright, screen->width, screen->height, intensity );
-	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	/*
+	 * Defer the additive composite when temporal feedback can share its
+	 * full-resolution draw. Bloom extraction and both blur axes stay unchanged.
+	 */
+	if( GL_PostFXCombineAvailable() &&
+		( r_temporal_feedback.value > 0.0001f || GL_PostFXFilmGrainEnabled() ))
+	{
+		s_postfxBloomPrepared = true;
+		s_postfxBloomIntensity = intensity;
+	}
+	else
+	{
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+		GL_DrawBloomComposite( bright, screen->width, screen->height, intensity );
+		pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
+	}
 
 bloom_cleanup:
 	GL_SetBloomEffect( false, 0.0f, 0.0f, 0.0f, 0.0f );
@@ -2807,6 +3311,9 @@ static void GL_FreeFilmGrainResources( void )
 {
 	GL_FreeRenderTarget( &tr.targets.film_grain_source );
 	s_filmGrainSourceFailed = false;
+	s_postfxScratchValid = false;
+	s_postfxBloomPrepared = false;
+	s_postfxBloomIntensity = 0.0f;
 #if XASH_GL_STATIC
 	if( s_filmGrainProgram && GL_Support( GL_SHADER_OBJECTS_EXT ))
 		pglDeleteObjectARB( s_filmGrainProgram );
@@ -2841,22 +3348,34 @@ void GL_ApplyFilmGrain( void )
 	matrix4x4 modelview;
 
 	if( r_film_grain.value <= 0.0001f || strength <= 0.0001f )
+	{
+		GL_CommitPostFXScratchToScreen();
 		return;
+	}
 
 	if( !GL_RenderTargetsActive() || !screen->fbo || !screen->texnum ||
 		!source->fbo || !source->texnum || s_filmGrainSourceFailed )
+	{
+		GL_CommitPostFXScratchToScreen();
 		return;
+	}
 
 #if XASH_GL_STATIC
 	if( !GL_EnsureFilmGrainProgram() )
+	{
+		GL_CommitPostFXScratchToScreen();
 		return;
+	}
 #endif
 
-	/* Snapshot the completed scene before sampling it in the density pass. */
-	GL_BindScreenTarget();
-	GL_BlitTarget(
-		screen, source->fbo, 0, 0,
-		screen->width, screen->height, GL_NEAREST );
+	/* Reuse the combined compositor output when it already contains this frame. */
+	if( !s_postfxScratchValid )
+	{
+		GL_BindScreenTarget();
+		GL_BlitTarget(
+			screen, source->fbo, 0, 0,
+			screen->width, screen->height, GL_NEAREST );
+	}
 	pglBindFramebuffer( GL_FRAMEBUFFER, screen->fbo );
 
 	GL_Bind( XASH_TEXTURE0, source->texnum );
@@ -2869,6 +3388,7 @@ void GL_ApplyFilmGrain( void )
 	{
 		GL_CleanupAllTextureUnits();
 		GL_SelectTexture( XASH_TEXTURE0 );
+		GL_CommitPostFXScratchToScreen();
 		return;
 	}
 #endif
@@ -2927,6 +3447,7 @@ void GL_ApplyFilmGrain( void )
 	pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
 	GL_CleanupAllTextureUnits();
 	GL_SelectTexture( XASH_TEXTURE0 );
+	s_postfxScratchValid = false;
 }
 
 

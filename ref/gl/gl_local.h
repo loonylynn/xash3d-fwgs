@@ -185,6 +185,7 @@ typedef enum
 {
 	RT_COLOR_TEXTURE = BIT( 0 ), // otherwise a color renderbuffer
 	RT_DEPTH         = BIT( 1 ), // depth, plus stencil when the context has it
+	RT_FLOAT_COLOR   = BIT( 2 ), // RGBA16F color texture/renderbuffer
 } rt_flags_t;
 
 // viewmodel is drawn into this fraction of the depth range so it never clips into walls
@@ -201,11 +202,19 @@ typedef struct
 	int samples;
 } gl_rendertarget_t;
 
+#define MAX_HDR_LUMINANCE_LEVELS 12
+
 typedef struct
 {
 	gl_rendertarget_t msaa;   // 3D passes when multisampling, resolved into scene
-	gl_rendertarget_t scene;  // 3D passes, sized by r_scene_scale
-	gl_rendertarget_t screen; // 2D pass, sized like the window
+	gl_rendertarget_t scene;  // 3D passes, RGBA16F when HDR is active
+	gl_rendertarget_t screen; // 2D pass, tone-mapped LDR image
+	gl_rendertarget_t hdr_luminance[MAX_HDR_LUMINANCE_LEVELS];
+	int hdr_luminance_count;
+	gl_rendertarget_t hdr_exposure[2];
+	int hdr_exposure_index;
+	qboolean hdr_active;
+	qboolean hdr_failed;
 	gl_rendertarget_t bloom[2]; // reduced-resolution bright-pass / blur ping-pong
 	int bloom_width;
 	int bloom_height;
@@ -923,12 +932,21 @@ extern convar_t r_ripple_spawntime;
 extern convar_t r_large_lightmaps;
 extern convar_t r_scene_scale;
 extern convar_t r_temporal_feedback;
+extern convar_t r_postfx_combine;
 extern convar_t r_classic_dof;
 extern convar_t r_classic_dof_level;
 extern convar_t r_classic_dof_depth;
 extern convar_t r_film_grain;
 extern convar_t r_film_grain_strength;
 extern convar_t r_film_grain_softness;
+extern convar_t gl_hdr;
+extern convar_t r_hdr_adaptation;
+extern convar_t r_hdr_key;
+extern convar_t r_hdr_exposure_bias;
+extern convar_t r_hdr_exposure_min;
+extern convar_t r_hdr_exposure_max;
+extern convar_t r_hdr_adapt_dark;
+extern convar_t r_hdr_adapt_bright;
 extern convar_t r_bloom;
 extern convar_t r_bloom_threshold;
 extern convar_t r_bloom_intensity;
