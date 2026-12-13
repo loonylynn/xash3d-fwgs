@@ -1,5 +1,7 @@
 # HDR and automatic eye adaptation
 
+> HDR is currently disabled by default and is not exposed in the user-facing post-processing menu while its lighting and exposure calibration remain experimental. Set `gl_hdr 1` manually to opt into testing it.
+
 The renderer can render the 3D scene into an RGBA16F floating-point target,
 reduce weighted log luminance on the GPU to a 1x1 average, update a ping-pong
 1x1 exposure history, and tone-map the result to the existing RGBA8 screen
