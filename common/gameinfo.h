@@ -61,7 +61,7 @@ presense for extra fields.
 ========================================================================
 */
 
-#define GAMEINFO_VERSION 3
+#define GAMEINFO_VERSION 2
 
 typedef enum gametype_e
 {
@@ -92,18 +92,6 @@ typedef struct gameinfo2_s
 	uint64_t size;            // size in bytes
 
 	gametype_t gamemode;
-
-	// MainUI menu title settings. Appended in version 3 for ABI compatibility.
-	char menu_title[64];
-	char menu_title2[64];
-	char menu_title_color[8];
-	char menu_title2_color[8];
-	int menu_title_blur;
-	int menu_title_size;
-	int menu_title_x;
-	int menu_title_y;
-	int menu_title2_x;
-	int menu_title2_y;
 } gameinfo2_t;
 
 #endif//GAMEINFO_H
