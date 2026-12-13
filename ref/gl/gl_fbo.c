@@ -1221,7 +1221,8 @@ void GL_CheckRenderTargets( void )
 		GL_FreeClassicDOFResources();
 
 	qboolean combineScratchWanted = r_postfx_combine.value > 0.0001f &&
-		blurWanted && ( grainWanted || bloomWanted );
+		(( blurWanted && ( grainWanted || bloomWanted )) ||
+		 ( grainWanted && bloomWanted ));
 
 	if( !grainWanted && !combineScratchWanted )
 		GL_FreeFilmGrainResources();
@@ -2267,8 +2268,9 @@ void GL_ApplyTemporalFeedback( void )
 	GL_BindScreenTarget();
 
 #if !XASH_GL_STATIC
-	if( strength > 0.0001f && GL_PostFXCombineAvailable() &&
-		( s_postfxBloomPrepared || GL_PostFXFilmGrainEnabled() ))
+	if( GL_PostFXCombineAvailable() &&
+		( s_postfxBloomPrepared ||
+			( strength > 0.0001f && GL_PostFXFilmGrainEnabled() )))
 	{
 		if( GL_ApplyCombinedPostFX( strength ))
 			return;
@@ -2834,10 +2836,11 @@ static void GL_DrawBloomComposite( const gl_rendertarget_t *source, int width, i
 static qboolean GL_PostFXCombineAvailable( void )
 {
 #if !XASH_GL_STATIC
+	const qboolean temporalWanted = r_temporal_feedback.value > 0.0001f;
 	return r_postfx_combine.value > 0.0001f &&
 		glConfig.max_teximage_units >= 3 &&
-		!tr.targets.history_failed &&
-		tr.targets.history.fbo && tr.targets.history.texnum &&
+		(!temporalWanted ||
+			(!tr.targets.history_failed && tr.targets.history.fbo && tr.targets.history.texnum)) &&
 		tr.targets.film_grain_source.fbo &&
 		tr.targets.film_grain_source.texnum &&
 		!s_filmGrainSourceFailed;
@@ -2882,19 +2885,22 @@ static qboolean GL_ApplyCombinedPostFX( float strength )
 	gl_rendertarget_t *history = &tr.targets.history;
 	gl_rendertarget_t *scratch = &tr.targets.film_grain_source;
 	gl_rendertarget_t *bloom = &tr.targets.bloom[0];
+	const qboolean temporalEnabled = strength > 0.0001f &&
+		!tr.targets.history_failed && history->fbo && history->texnum;
 	const qboolean useBloom = s_postfxBloomPrepared &&
 		bloom->texnum && s_postfxBloomIntensity > 0.0001f;
-	const qboolean useHistory = tr.targets.history_valid;
+	const qboolean useHistory = temporalEnabled && tr.targets.history_valid;
 	const float historyStrength = useHistory ? bound( 0.0f, strength, 0.95f ) : 0.0f;
 	const float bloomIntensity = useBloom ? s_postfxBloomIntensity : 0.0f;
-	const GLuint historyTexture = useHistory ? history->texnum : screen->texnum;
+	const GLuint historyTexture = temporalEnabled ? history->texnum : screen->texnum;
 	const GLuint bloomTexture = useBloom ? bloom->texnum : screen->texnum;
 	const GLint historyFilter = gl_fbo_nearest.value ? GL_NEAREST : GL_LINEAR;
 	const GLint oldCull = glState.faceCull;
 	matrix4x4 projection, modelview;
 
 	if( !screen->fbo || !screen->texnum || !scratch->fbo || !scratch->texnum ||
-		!history->fbo || !history->texnum )
+		( strength > 0.0001f &&
+			( tr.targets.history_failed || !history->fbo || !history->texnum )))
 		return false;
 
 	pglBindFramebuffer( GL_FRAMEBUFFER, scratch->fbo );
@@ -2937,10 +2943,15 @@ static qboolean GL_ApplyCombinedPostFX( float strength )
 	GL_SelectTexture( XASH_TEXTURE0 );
 
 	// Keep temporal history pre-grain, matching the old sequential ordering.
-	GL_BlitTarget(
-		scratch, history->fbo, 0, 0,
-		screen->width, screen->height, GL_NEAREST );
-	tr.targets.history_valid = true;
+	// When temporal feedback is disabled, the scratch target is only the
+	// intermediate bloom result and no history allocation or copy is needed.
+	if( temporalEnabled )
+	{
+		GL_BlitTarget(
+			scratch, history->fbo, 0, 0,
+			screen->width, screen->height, GL_NEAREST );
+		tr.targets.history_valid = true;
+	}
 
 	s_postfxBloomPrepared = false;
 	s_postfxBloomIntensity = 0.0f;
@@ -3056,7 +3067,8 @@ void GL_ApplyBloom( void )
 	 * Defer the additive composite when temporal feedback can share its
 	 * full-resolution draw. Bloom extraction and both blur axes stay unchanged.
 	 */
-	if( r_temporal_feedback.value > 0.0001f && GL_PostFXCombineAvailable() )
+	if( GL_PostFXCombineAvailable() &&
+		( r_temporal_feedback.value > 0.0001f || GL_PostFXFilmGrainEnabled() ))
 	{
 		s_postfxBloomPrepared = true;
 		s_postfxBloomIntensity = intensity;
