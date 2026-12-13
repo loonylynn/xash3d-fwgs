@@ -83,7 +83,6 @@ typedef struct gameinfo_s
 	char		startmap[MAX_QPATH];// map to start singleplayer game
 	char		trainmap[MAX_QPATH];// map to start hazard course (if specified)
 	char		title[64];	// Game Main Title
-	char		title2[64];	// Optional second line for the native VGUI menu title
 	float		version;		// game version (optional)
 
 	// .dll pathes
@@ -134,6 +133,7 @@ typedef struct gameinfo_s
 
 	qboolean rodir; // if true, parsed from rodir
 	int64_t mtime;
+	char title2[64]; // Optional second line for the native VGUI menu title; appended to preserve existing offsets
 } gameinfo_t;
 
 typedef struct fs_dllinfo_t
