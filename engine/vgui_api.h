@@ -228,7 +228,8 @@ typedef void (*LEGACY_VGUISUPPORTAPI)( legacy_vguiapi_t *api );
 // VGUI support API changelog:
 // 1. Initial revision
 // 2. Added a dedicated main-menu paint callback.
-#define VGUI_SUPPORT_API_VERSION 2
+// 3. Added title metadata and style data for the main-menu title.
+#define VGUI_SUPPORT_API_VERSION 3
 
 // VGUI support API versioning rules:
 // * engine calls GET_VGUI_SUPPORT_API export with the highest version it supports
@@ -271,6 +272,20 @@ typedef struct vgui_support_api_s
 	void	*(*GetProcAddr)( void *hInstance, const char *name );
 } vgui_support_api_t;
 
+// Main-menu title data supplied by the engine. Coordinates use a 640x480 reference canvas.
+typedef struct vgui_menu_title_s
+{
+	const char *title;
+	const char *title2;
+	const char *font_name;
+	int font_size;
+	int font_weight;
+	int x[2];
+	int y[2];
+	int color[2][3];
+	float alpha; // 0.0 is hidden, 1.0 is fully visible
+} vgui_menu_title_t;
+
 // support library functions, called from engine
 typedef struct vgui_support_interface_s
 {
@@ -286,6 +301,8 @@ typedef struct vgui_support_interface_s
 	void	(*ClientStartup)( void *clientInstance, int width, int height ); // called once after client library has been loaded
 	// version 2
 	void	(*MenuPaint)( void ); // called after the engine has drawn the main menu
+	// version 3
+	void	(*MenuPaintTitle)( const vgui_menu_title_t *title ); // paints the title using current game metadata and style
 } vgui_support_interface_t;
 
 typedef int (*VGUISUPPORTAPI)( int version, vgui_support_interface_t *pFunctionTable, const vgui_support_api_t *engfuncs );
