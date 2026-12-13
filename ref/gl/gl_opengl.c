@@ -65,7 +65,7 @@ CVAR_DEFINE_AUTO( r_classic_dof_depth, "64900", FCVAR_GLCONFIG, "depth threshold
 CVAR_DEFINE_AUTO( r_film_grain, "1", FCVAR_GLCONFIG, "enable animated monochrome film grain" );
 CVAR_DEFINE_AUTO( r_film_grain_strength, "0.65", FCVAR_GLCONFIG, "film grain intensity (0 to 1)" );
 CVAR_DEFINE_AUTO( r_film_grain_softness, "0.20", FCVAR_GLCONFIG, "film grain softness (0 to 1)" );
-CVAR_DEFINE_AUTO( gl_hdr, "1", FCVAR_GLCONFIG, "enable FP16 HDR scene rendering and automatic exposure tone mapping" );
+CVAR_DEFINE_AUTO( gl_hdr, "0", FCVAR_GLCONFIG, "enable FP16 HDR scene rendering and automatic exposure tone mapping (experimental; disabled by default)" );
 CVAR_DEFINE_AUTO( r_hdr_adaptation, "1", FCVAR_GLCONFIG, "enable automatic eye adaptation" );
 CVAR_DEFINE_AUTO( r_hdr_key, "1", FCVAR_GLCONFIG, "automatic exposure calibration multiplier (PrimeXT EV100 default is 1)" );
 CVAR_DEFINE_AUTO( r_hdr_exposure_bias, "1", FCVAR_GLCONFIG, "manual exposure compensation" );
