@@ -78,6 +78,8 @@ typedef struct
 	int u3point_value;
 	GLint uAnisotropy;
 	GLfloat uAnisotropy_value;
+	GLint uTextureLodBias;
+	GLfloat uTextureLodBias_value;
 	GLint ufilmGrainStrength;
 	GLint ufilmGrainSoftness;
 	GLint ufilmGrainFrame;
@@ -466,6 +468,8 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	prog->u3point_value = -1;
 	prog->uAnisotropy = pglGetUniformLocationARB( glprog, "uAnisotropy" );
 	prog->uAnisotropy_value = -1.0f;
+	prog->uTextureLodBias = pglGetUniformLocationARB( glprog, "uTextureLodBias" );
+	prog->uTextureLodBias_value = -999.0f;
 	prog->ufilmGrainStrength = pglGetUniformLocationARB( glprog, "uFilmGrainStrength" );
 	prog->ufilmGrainSoftness = pglGetUniformLocationARB( glprog, "uFilmGrainSoftness" );
 	prog->ufilmGrainFrame = pglGetUniformLocationARB( glprog, "uFilmGrainFrame" );
@@ -616,6 +620,21 @@ static gl2wrap_prog_t *GL2_SetProg( const GLuint flags )
 			{
 				pglUniform1fARB( prog->uAnisotropy, anisotropy );
 				prog->uAnisotropy_value = anisotropy;
+			}
+		}
+		if( prog->uTextureLodBias >= 0 )
+		{
+			float lodBias = 0.0f;
+			if( GL_Support( GL_TEXTURE_LOD_BIAS ))
+			{
+				float maxLodBias = glConfig.max_texture_lod_bias;
+				if( maxLodBias > 0.0f )
+					lodBias = bound( -maxLodBias, gl_texture_lodbias.value, maxLodBias );
+			}
+			if( lodBias != prog->uTextureLodBias_value )
+			{
+				pglUniform1fARB( prog->uTextureLodBias, lodBias );
+				prog->uTextureLodBias_value = lodBias;
 			}
 		}
 		if( FBitSet( prog->flags, BIT( GL2_FLAG_FILM_GRAIN )))
