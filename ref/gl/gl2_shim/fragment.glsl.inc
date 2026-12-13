@@ -185,6 +185,7 @@
 "        tex, uv, level1, majorAxisUV, majorLength, sampleCount);\n"
 "    return mix(c0, c1, fract(lod));\n"
 "}\n"
+"#endif\n"
 "#if VER >= 300\n"
 "out vec4 oFragColor;\n"
 "#else\n"
