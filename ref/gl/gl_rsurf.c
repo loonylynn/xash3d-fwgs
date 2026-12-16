@@ -3984,8 +3984,8 @@ static void R_BuildDirectionalShadowCascade(
 R_RenderWorldShadowMap
 
 Render near and far directional cascades into one atlas, then apply them
-in one multiplicative receiver pass. Only eligible Studio and Alias entities
-cast; brush entities and static BSP surfaces remain non-casters.
+in one multiplicative receiver pass. Studio/Alias entities and dynamic
+SOLID_CUSTOM brush props cast; the static BSP remains a receiver only.
 ================
 */
 /*
