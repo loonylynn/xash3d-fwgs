@@ -159,9 +159,10 @@ static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited, const 
 		ent->curstate.movetype == MOVETYPE_FOLLOW || !R_OpaqueEntity( ent ))
 		return;
 
-	// Brush-model entities are excluded from the entity shadow-caster pass.
+	// Dynamic SOLID_CUSTOM brush props use their real BSP surface geometry.
 	if( ent->model->type != mod_alias &&
-		ent->model->type != mod_studio )
+		ent->model->type != mod_studio &&
+		!( ent->model->type == mod_brush && ent->curstate.solid == SOLID_CUSTOM ) )
 		return;
 
 	if( !R_ShadowEntityInLightBounds( ent ))
@@ -174,6 +175,7 @@ static void R_DrawOneEntityShadowCaster( cl_entity_t *ent, byte *visited, const 
 	{
 	case mod_alias: R_DrawAliasModelShadow( ent ); break;
 	case mod_studio: R_DrawStudioModelShadow( ent ); break;
+	case mod_brush: R_DrawBrushModelShadow( ent ); break;
 	default: break;
 	}
 }
@@ -1222,6 +1224,11 @@ void R_RenderScene( void )
 	gEngfuncs.CL_ExtraUpdate ();	// don't let sound get messed up if going slow
 
 	R_DrawEntitiesOnList();
+
+	// Render dynamic shadows after opaque entities have populated the scene
+	// depth buffer. This also lets SOLID_CUSTOM brush props receive shadows.
+	if( FBitSet( RI.rvp.flags, RF_DRAW_WORLD ) )
+		R_RenderWorldShadowMap();
 
 	R_DrawWaterSurfaces();
 
