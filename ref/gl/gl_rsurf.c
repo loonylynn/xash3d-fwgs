@@ -716,6 +716,53 @@ static void LM_UploadBlock( qboolean dynamic )
 
 /*
 =================
+R_IsRuntimeLitPhysbox
+
+Physics-owned SOLID_CUSTOM brush entities replace baked BSP illumination
+with a per-frame diffuse base and current dynamic point lights.
+=================
+*/
+static qboolean R_IsRuntimeLitPhysbox( void )
+{
+	return RI.currententity && RI.currentmodel &&
+		RI.currentmodel->type == mod_brush &&
+		RI.currententity->curstate.solid == SOLID_CUSTOM;
+}
+
+/*
+=================
+R_RuntimePhysboxDiffuse
+
+Evaluate directional diffuse illumination in world space, so the light
+responds to the brush entity's current rotation.
+=================
+*/
+static float R_RuntimePhysboxDiffuse( const msurface_t *surf )
+{
+	vec3_t localOrigin = { 0.0f, 0.0f, 0.0f };
+	vec3_t worldOrigin, worldNormal, worldPoint, lightDirection;
+
+	Matrix4x4_VectorTransform( RI.objectMatrix, localOrigin, worldOrigin );
+	Matrix4x4_VectorTransform( RI.objectMatrix, surf->plane->normal, worldPoint );
+	VectorSubtract( worldPoint, worldOrigin, worldNormal );
+	if( VectorNormalizeLength( worldNormal ) <= 0.0001f )
+		return 0.30f;
+
+	VectorSet(
+		lightDirection,
+		r_shadowmap_sun_x.value,
+		r_shadowmap_sun_y.value,
+		r_shadowmap_sun_z.value
+	);
+	if( VectorNormalizeLength( lightDirection ) <= 0.0001f )
+		return 0.30f;
+
+	const float diffuse = Q_max( 0.0f, DotProduct( worldNormal, lightDirection ) );
+	return bound( 0.18f, 0.22f + diffuse * 0.78f, 1.0f );
+}
+
+/*
+=================
 R_BuildLightmap
 
 Combine and scale multiple lightmaps into the floating
@@ -737,6 +784,7 @@ static void R_BuildLightMap( const msurface_t *surf, byte *restrict dest, int st
 	const int smax = ( info->lightextents[0] / sample_size ) + 1;
 	const int tmax = ( info->lightextents[1] / sample_size ) + 1;
 	const int size = smax * tmax;
+	const qboolean runtimePhysbox = R_IsRuntimeLitPhysbox();
 
 	if( gl_overbright.value )
 		lightscale = ( R_HasEnabledVBO() && !r_vbo_overbrightmode.value) ? 171 : 256;
@@ -746,8 +794,21 @@ static void R_BuildLightMap( const msurface_t *surf, byte *restrict dest, int st
 	int map;
 	qboolean init = false;
 
-	// init the lightmap
-	for( map = 0; map < MAXLIGHTMAPS && surf->samples; map++ )
+	if( runtimePhysbox )
+	{
+		// Moving physics props must not carry their BSP's baked illumination.
+		const int baseLight = Q_rint( R_RuntimePhysboxDiffuse( surf ) * 255.0f ) * 256;
+		for( int i = 0; i < size; ++i )
+		{
+			r_blocklights[i * 3 + 0] = baseLight;
+			r_blocklights[i * 3 + 1] = baseLight;
+			r_blocklights[i * 3 + 2] = baseLight;
+		}
+		init = true;
+	}
+
+	// Ordinary brush models retain their compiled BSP lightmaps.
+	for( map = 0; !runtimePhysbox && map < MAXLIGHTMAPS && surf->samples; map++ )
 	{
 		if( surf->styles[map] >= 255 )
 			break;
@@ -764,7 +825,7 @@ static void R_BuildLightMap( const msurface_t *surf, byte *restrict dest, int st
 		break;
 	}
 
-	if( init )
+	if( init && !runtimePhysbox )
 	{
 		// add the remaining lightmaps
 		for( map++ ; map < MAXLIGHTMAPS; map++ )
@@ -782,11 +843,11 @@ static void R_BuildLightMap( const msurface_t *surf, byte *restrict dest, int st
 			}
 		}
 	}
-	else
+	else if( !runtimePhysbox )
 		memset( r_blocklights, 0, sizeof( uint ) * size * 3 );
 
-	// add all the dynamic lights
-	if( surf->dlightframe == tr.framecount && dynamic )
+	// Add current point lights over the runtime diffuse base.
+	if( r_dynamic->value && surf->dlightframe == tr.framecount && dynamic )
 		R_AddDynamicLights( surf, sample_size, smax, tmax );
 
 	for( int t = 0; t < tmax; t++ )
@@ -1115,7 +1176,13 @@ static void DrawGLPolyChain( glpoly2_t *p, float soffset, float toffset, msurfac
 
 static qboolean R_HasLightmap( void )
 {
-	if( r_fullbright->value || !WORLDMODEL->lightdata )
+	if( r_fullbright->value )
+		return false;
+
+	if( R_IsRuntimeLitPhysbox() )
+		return true;
+
+	if( !WORLDMODEL->lightdata )
 		return false;
 
 	if( RI.currententity )
@@ -1197,7 +1264,7 @@ static void R_BlendLightmaps( void )
 	}
 
 	// render dynamic lightmaps
-	if( r_dynamic->value )
+	if( r_dynamic->value || R_IsRuntimeLitPhysbox() )
 	{
 		LM_InitBlock();
 
@@ -1450,6 +1517,9 @@ static void R_RenderDecalsForSurface( msurface_t *fa, int cull_type )
 
 static qboolean R_CheckLightMap( msurface_t *fa )
 {
+	if( R_IsRuntimeLitPhysbox() )
+		return true; // regenerate while the object moves/rotates
+
 	if( unlikely( !r_dynamic->value ))
 		return false;
 
@@ -1998,8 +2068,26 @@ void R_DrawBrushModel( cl_entity_t *e )
 
 	e->visframe = tr.realframecount; // visible
 
-	// calculate dynamic lighting for bmodel
+	// Calculate dynamic lighting for bmodel. Clear stale point-light bits on
+	// Jolt props first, then force all their surfaces through the dynamic atlas.
+	if( R_IsRuntimeLitPhysbox() )
+	{
+		for( int i = clmodel->firstmodelsurface;
+			i < clmodel->firstmodelsurface + clmodel->nummodelsurfaces; ++i )
+		{
+			clmodel->surfaces[i].dlightbits = 0;
+			clmodel->surfaces[i].dlightframe = 0;
+		}
+	}
+
 	R_PushDlightsForBmodel( clmodel, tr.dlightframecount, RI.objectMatrix );
+
+	if( R_IsRuntimeLitPhysbox() )
+	{
+		for( int i = clmodel->firstmodelsurface;
+			i < clmodel->firstmodelsurface + clmodel->nummodelsurfaces; ++i )
+			clmodel->surfaces[i].dlightframe = tr.framecount;
+	}
 
 	// setup the rendermode
 	R_SetRenderMode( e );
@@ -3900,6 +3988,81 @@ in one multiplicative receiver pass. Only eligible Studio and Alias entities
 cast; brush entities and static BSP surfaces remain non-casters.
 ================
 */
+/*
+=========================
+R_DrawPhysboxShadowReceiver
+=========================
+*/
+static void R_DrawPhysboxShadowReceiver( cl_entity_t *entity )
+{
+	if( !entity || !entity->model || entity->model->type != mod_brush ||
+		entity->curstate.solid != SOLID_CUSTOM ||
+		FBitSet( entity->curstate.effects, EF_NODRAW | EF_NOSHADOW ) ||
+		!R_OpaqueEntity( entity ))
+		return;
+
+	model_t *model = entity->model;
+	if( VectorIsNull( entity->angles ))
+		R_TranslateForEntity( entity );
+	else
+		R_RotateForEntity( entity );
+
+	const int first = model->firstmodelsurface;
+	const int end = first + model->nummodelsurfaces;
+	if( first >= 0 && end > first && end <= model->numsurfaces )
+	{
+		for( int i = first; i < end; ++i )
+		{
+			msurface_t *surf = &model->surfaces[i];
+			if( !surf->polys ||
+				FBitSet( surf->flags, SURF_DRAWSKY | SURF_DRAWTURB | SURF_TRANSPARENT ))
+				continue;
+
+			for( glpoly2_t *poly = surf->polys; poly; poly = poly->next )
+			{
+				if( poly->numverts < 3 )
+					continue;
+				pglBegin( GL_POLYGON );
+				for( int v = 0; v < poly->numverts; ++v )
+					pglVertex3fv( poly->verts[v] );
+				pglEnd();
+			}
+		}
+	}
+
+	R_LoadIdentity();
+}
+
+static void R_DrawPhysboxShadowReceivers( void )
+{
+	if( !tr.draw_list )
+		return;
+
+	byte visited[MAX_EDICTS + 1] = { 0 };
+	for( uint pass = 0; pass < 2; ++pass )
+	{
+		const uint count = pass == 0
+			? tr.draw_list->num_solid_entities
+			: tr.draw_list->num_trans_entities;
+		cl_entity_t **entities = pass == 0
+			? tr.draw_list->solid_entities
+			: tr.draw_list->trans_entities;
+		for( uint i = 0; i < count; ++i )
+		{
+			cl_entity_t *entity = entities[i];
+			if( !entity )
+				continue;
+			if( entity->index > 0 && entity->index <= MAX_EDICTS )
+			{
+				if( visited[entity->index] )
+					continue;
+				visited[entity->index] = 1;
+			}
+			R_DrawPhysboxShadowReceiver( entity );
+		}
+	}
+}
+
 void R_RenderWorldShadowMap( void )
 {
 #if XASH_GL_STATIC
@@ -4026,6 +4189,12 @@ void R_RenderWorldShadowMap( void )
 	pglGetIntegerv( GL_BLEND_DST, &oldBlendDst );
 	pglGetBooleanv( GL_DEPTH_WRITEMASK, &oldDepthWrite );
 
+	// This pass runs after entity rendering. Reset to world coordinates before
+	// drawing BSP receivers and then the visible dynamic brush receivers.
+	RI.currententity = CL_GetEntityByIndex( 0 );
+	RI.currentmodel = RI.currententity ? RI.currententity->model : WORLDMODEL;
+	R_LoadIdentity();
+
 	// Multiplicative receiver pass: lit pixels stay unchanged, shadowed pixels darken.
 	pglDepthFunc( GL_LEQUAL );
 	pglDepthMask( GL_FALSE );
@@ -4053,6 +4222,8 @@ void R_RenderWorldShadowMap( void )
 			pglEnd();
 		}
 	}
+
+	R_DrawPhysboxShadowReceivers();
 
 	GL2_SetShadowMapEffect( false, 0, NULL, NULL, NULL, NULL, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, size );
 	pglBlendFunc( oldBlendSrc, oldBlendDst );
@@ -4113,7 +4284,6 @@ void R_DrawWorld( void )
 		R_BlendLightmaps();
 		R_RenderFullbrights( R_HasEnabledVBO( ));
 		R_RenderDetails( R_HasEnabledVBO() ? 2 : 3 );
-		R_RenderWorldShadowMap();
 		R_DrawTriangleOutlines();
 
 		if( skychain )
