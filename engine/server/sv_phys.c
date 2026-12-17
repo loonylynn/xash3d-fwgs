@@ -19,7 +19,7 @@ GNU General Public License for more details.
 #include "library.h"
 #include "triangleapi.h"
 #include "ref_common.h"
-#include "jphys_module.h"
+#include "../jphys_module.h"
 
 #include <limits.h>
 #include <stdint.h>
