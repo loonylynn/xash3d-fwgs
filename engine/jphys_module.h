@@ -19,6 +19,14 @@ extern "C" {
 #define XASH_JPHYS_MODULE_ENTRYPOINT "XashJPhys_GetInterface"
 
 #if defined(_WIN32)
+# define XASH_JPHYS_MODULE_LIBRARY "jphys.dll"
+#elif defined(__APPLE__)
+# define XASH_JPHYS_MODULE_LIBRARY "libjphys.dylib"
+#else
+# define XASH_JPHYS_MODULE_LIBRARY "libjphys.so"
+#endif
+
+#if defined(_WIN32)
 # if defined(XASH_JPHYS_BUILD_MODULE)
 #  define XASH_JPHYS_MODULE_EXPORT __declspec(dllexport)
 # else
