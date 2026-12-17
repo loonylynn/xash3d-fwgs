@@ -517,6 +517,7 @@ static inline model_t *GAME_EXPORT SV_ModelHandle( int modelindex )
 //
 void SV_Physics( void );
 qboolean SV_InitPhysicsAPI( void );
+void SV_ShutdownPhysicsModule( void );
 void SV_CheckVelocity( edict_t *ent );
 qboolean SV_PlayerRunThink( edict_t *ent, float frametime, double time );
 void SV_Impact( edict_t *e1, edict_t *e2, trace_t *trace );

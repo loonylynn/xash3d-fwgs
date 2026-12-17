@@ -19,11 +19,63 @@ GNU General Public License for more details.
 #include "library.h"
 #include "triangleapi.h"
 #include "ref_common.h"
+#include "../jphys_module.h"
 
 #include <limits.h>
 #include <stdint.h>
 
 typedef int (*PHYSICAPI)( int, server_physics_api_t*, physics_interface_t* );
+
+static void *gJPhysModuleHandle = NULL;
+static xash_jphys_module_api_t gJPhysModuleAPI;
+
+static const xash_jphys_module_api_t *SV_LoadJPhysModule( void )
+{
+	xash_jphys_get_interface_fn getInterface;
+
+	if( gJPhysModuleHandle )
+		return &gJPhysModuleAPI;
+
+	// directpath=true resolves the module from fs_rootdir, i.e. beside xash3d,
+	// rather than from the active game's dlls directory or a package archive.
+	gJPhysModuleHandle = COM_LoadLibrary( XASH_JPHYS_MODULE_LIBRARY, false, true );
+	if( !gJPhysModuleHandle )
+	{
+		Con_Reportf( "%s: unable to load libjphys from the executable directory.\n", __func__ );
+		return NULL;
+	}
+
+	getInterface = (xash_jphys_get_interface_fn)COM_GetProcAddress(
+		gJPhysModuleHandle, XASH_JPHYS_MODULE_ENTRYPOINT );
+	if( !getInterface ||
+		!getInterface( XASH_JPHYS_MODULE_API_VERSION, &gJPhysModuleAPI ) ||
+		gJPhysModuleAPI.version != XASH_JPHYS_MODULE_API_VERSION ||
+		gJPhysModuleAPI.struct_size < sizeof( xash_jphys_module_api_t ) ||
+		!gJPhysModuleAPI.CreateRuntime ||
+		!gJPhysModuleAPI.SetContactListener ||
+		!gJPhysModuleAPI.DestroyRuntime )
+	{
+		Con_Reportf( "%s: libjphys has no compatible backend interface.\n", __func__ );
+		COM_FreeLibrary( gJPhysModuleHandle );
+		gJPhysModuleHandle = NULL;
+		memset( &gJPhysModuleAPI, 0, sizeof( gJPhysModuleAPI ) );
+		return NULL;
+	}
+
+	Con_Reportf( "%s: loaded libjphys backend module (API v%u).\n",
+		__func__, gJPhysModuleAPI.version );
+	return &gJPhysModuleAPI;
+}
+
+void SV_ShutdownPhysicsModule( void )
+{
+	if( gJPhysModuleHandle )
+	{
+		COM_FreeLibrary( gJPhysModuleHandle );
+		gJPhysModuleHandle = NULL;
+	}
+	memset( &gJPhysModuleAPI, 0, sizeof( gJPhysModuleAPI ) );
+}
 #if !XASH_DEDICATED
 extern triangleapi_t gTriApi;
 #endif
@@ -2365,6 +2417,8 @@ static void *SV_GetNativeObject( const char *name )
 {
 	if( !name )
 		return NULL;
+	if( !Q_stricmp( name, XASH_JPHYS_MODULE_NATIVE_OBJECT ))
+		return (void *)SV_LoadJPhysModule();
 	if( !Q_stricmp( name, "xash_world_collision_mesh_v1" ))
 		return &gWorldCollisionMeshAPI;
 	if( !Q_stricmp( name, "xash_brush_collision_mesh_v1" ))

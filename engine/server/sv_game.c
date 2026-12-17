@@ -5206,6 +5206,9 @@ void SV_UnloadProgs( void )
 	Mod_ResetStudioAPI ();
 
 	COM_FreeLibrary( svgame.hInstance );
+	// Release the engine's reference only after the game DLL has shut down
+	// and unloaded; hl.so may depend on the same libjphys image.
+	SV_ShutdownPhysicsModule();
 	Mem_FreePool( &svgame.mempool );
 	memset( &svgame, 0, sizeof( svgame ));
 }
