@@ -55,14 +55,14 @@ static const xash_jphys_module_api_t *SV_LoadJPhysModule( void )
 		!gJPhysModuleAPI.SetContactListener ||
 		!gJPhysModuleAPI.DestroyRuntime )
 	{
-		Con_Reportf( "%s: libjphys has no compatible backend interface.\\n", __func__ );
+		Con_Reportf( "%s: libjphys has no compatible backend interface.\n", __func__ );
 		COM_FreeLibrary( gJPhysModuleHandle );
 		gJPhysModuleHandle = NULL;
 		memset( &gJPhysModuleAPI, 0, sizeof( gJPhysModuleAPI ) );
 		return NULL;
 	}
 
-	Con_Reportf( "%s: loaded libjphys backend module (API v%u).\\n",
+	Con_Reportf( "%s: loaded libjphys backend module (API v%u).\n",
 		__func__, gJPhysModuleAPI.version );
 	return &gJPhysModuleAPI;
 }
