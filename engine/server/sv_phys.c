@@ -38,10 +38,10 @@ static const xash_jphys_module_api_t *SV_LoadJPhysModule( void )
 
 	// directpath=true resolves the module from fs_rootdir, i.e. beside xash3d,
 	// rather than from the active game's dlls directory or a package archive.
-	gJPhysModuleHandle = COM_LoadLibrary( "jphys", false, true );
+	gJPhysModuleHandle = COM_LoadLibrary( XASH_JPHYS_MODULE_LIBRARY, false, true );
 	if( !gJPhysModuleHandle )
 	{
-		Con_Reportf( "%s: unable to load libjphys from the executable directory.\\n", __func__ );
+		Con_Reportf( "%s: unable to load libjphys from the executable directory.\n", __func__ );
 		return NULL;
 	}
 
