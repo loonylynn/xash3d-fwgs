@@ -160,6 +160,54 @@ typedef struct xash_brush_collision_mesh_api_s
 	);
 } xash_brush_collision_mesh_api_t;
 
+/*
+ * Material-aware v2 collision meshes. The v1 ABI above remains unchanged.
+ * triangleTextureNames contains one fixed-size texture name per emitted
+ * triangle, in the same order as the triangle index triplets.
+ */
+#define XASH_COLLISION_TEXTURE_NAME_LENGTH 16
+#define XASH_WORLD_COLLISION_MATERIAL_API_VERSION 2
+typedef struct xash_world_collision_mesh_material_api_s
+{
+	int version;
+	int (*GetMeshInfo)(
+		uint32_t *vertexCount,
+		uint32_t *indexCount,
+		uint32_t *triangleCount
+	);
+	int (*GetMeshData)(
+		float *vertices,
+		uint32_t vertexCapacity,
+		uint32_t *indices,
+		uint32_t indexCapacity,
+		char *triangleTextureNames,
+		uint32_t triangleTextureCapacity
+	);
+} xash_world_collision_mesh_material_api_t;
+
+#define XASH_BRUSH_COLLISION_MATERIAL_API_VERSION 2
+typedef struct xash_brush_collision_mesh_material_api_s
+{
+	int version;
+	int (*GetEntityCount)( void );
+	int (*GetEntityInfo)( int ordinal, xash_brush_collision_entity_t *info );
+	int (*GetMeshInfo)(
+		int modelIndex,
+		uint32_t *vertexCount,
+		uint32_t *indexCount,
+		uint32_t *triangleCount
+	);
+	int (*GetMeshData)(
+		int modelIndex,
+		float *vertices,
+		uint32_t vertexCapacity,
+		uint32_t *indices,
+		uint32_t indexCapacity,
+		char *triangleTextureNames,
+		uint32_t triangleTextureCapacity
+	);
+} xash_brush_collision_mesh_material_api_t;
+
 // physic callbacks
 typedef struct physics_interface_s
 {
