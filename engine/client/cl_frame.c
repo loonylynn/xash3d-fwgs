@@ -458,10 +458,26 @@ static int CL_InterpolateModel( cl_entity_t *e )
 		return 1;
 	}
 
-	if( cl.maxclients <= 1 )
+	/*
+	 * JPhys dynamic props are networked as SOLID_CUSTOM inline brush models.
+	 * They move every physics frame despite MOVETYPE_NONE, so they must use
+	 * snapshot interpolation even when legacy brush-model interpolation is
+	 * disabled or the client is running a single-player game.
+	 *
+	 * Keep the local-player ground-entity exception below: local PMove is
+	 * predicted against the latest authoritative entity transform, so
+	 * interpolating its support brush independently would visually separate
+	 * the player from the surface. Moving-platform prediction needs a
+	 * coordinated player/ground adjustment and is intentionally not changed
+	 * by this rendering-only fix.
+	 */
+	const qboolean jphysBrush =
+		e->model->type == mod_brush && e->curstate.solid == SOLID_CUSTOM;
+
+	if( cl.maxclients <= 1 && !jphysBrush )
 		return 1;
 
-	if( e->model->type == mod_brush && !cl_bmodelinterp.value )
+	if( e->model->type == mod_brush && !cl_bmodelinterp.value && !jphysBrush )
 		return 1;
 
 	if( cl.local.moving && cl.local.onground == e->index )
