@@ -2230,14 +2230,18 @@ static qboolean SV_CollisionMeshGetData(
 	float *vertices,
 	uint32_t vertexCapacity,
 	uint32_t *indices,
-	uint32_t indexCapacity )
+	uint32_t indexCapacity,
+	char *triangleTextureNames,
+	uint32_t triangleTextureCapacity )
 {
 	uint32_t vertexCount = 0, indexCount = 0, written = 0;
 	int firstSurface, surfaceCount;
 
 	if( !vertices || !indices ||
 		!SV_CollisionMeshGetInfo( mod, &vertexCount, &indexCount ) ||
-		vertexCapacity < vertexCount || indexCapacity < indexCount )
+		vertexCapacity < vertexCount || indexCapacity < indexCount ||
+		( triangleTextureNames &&
+		  triangleTextureCapacity < indexCount / 3u ) )
 		return false;
 
 	for( uint32_t i = 0; i < vertexCount; ++i )
@@ -2272,6 +2276,21 @@ static qboolean SV_CollisionMeshGetData(
 			if( !SV_CollisionGetVertexIndex( mod, surface, corner, &secondVertex ) ||
 				!SV_CollisionGetVertexIndex( mod, surface, corner + 1, &thirdVertex ))
 				return false;
+
+			if( triangleTextureNames )
+			{
+				char *textureName = triangleTextureNames +
+					( written / 3u ) * XASH_COLLISION_TEXTURE_NAME_LENGTH;
+				memset( textureName, 0, XASH_COLLISION_TEXTURE_NAME_LENGTH );
+				if( surface->texinfo && surface->texinfo->texture )
+				{
+					memcpy(
+						textureName,
+						surface->texinfo->texture->name,
+						XASH_COLLISION_TEXTURE_NAME_LENGTH - 1 );
+					textureName[XASH_COLLISION_TEXTURE_NAME_LENGTH - 1] = '\\0';
+				}
+			}
 
 			const float *first = mod->vertexes[firstVertex].position;
 			const float *second = mod->vertexes[secondVertex].position;
@@ -2323,7 +2342,7 @@ static int SV_WorldCollisionMeshGetData(
 {
 	vec3_t offset = { 0.0f, 0.0f, 0.0f };
 	return SV_CollisionMeshGetData(
-		sv.models[WORLD_INDEX], offset, vertices, vertexCapacity, indices, indexCapacity );
+		sv.models[WORLD_INDEX], offset, vertices, vertexCapacity, indices, indexCapacity, NULL, 0 );
 }
 
 static int SV_BrushCollisionMeshGetInfo(
@@ -2349,7 +2368,69 @@ static int SV_BrushCollisionMeshGetData(
 		return false;
 	SV_CollisionMeshOriginOffset( mod, offset );
 	return SV_CollisionMeshGetData(
-		mod, offset, vertices, vertexCapacity, indices, indexCapacity );
+		mod, offset, vertices, vertexCapacity, indices, indexCapacity, NULL, 0 );
+}
+
+static int SV_WorldCollisionMeshGetInfoV2(
+	uint32_t *vertexCount,
+	uint32_t *indexCount,
+	uint32_t *triangleCount )
+{
+	if( triangleCount ) *triangleCount = 0;
+	if( !triangleCount ||
+		!SV_CollisionMeshGetInfo(
+			sv.models[WORLD_INDEX], vertexCount, indexCount ) )
+		return false;
+	*triangleCount = *indexCount / 3u;
+	return true;
+}
+
+static int SV_WorldCollisionMeshGetDataV2(
+	float *vertices,
+	uint32_t vertexCapacity,
+	uint32_t *indices,
+	uint32_t indexCapacity,
+	char *triangleTextureNames,
+	uint32_t triangleTextureCapacity )
+{
+	vec3_t offset = { 0.0f, 0.0f, 0.0f };
+	return SV_CollisionMeshGetData(
+		sv.models[WORLD_INDEX], offset, vertices, vertexCapacity,
+		indices, indexCapacity, triangleTextureNames, triangleTextureCapacity );
+}
+
+static int SV_BrushCollisionMeshGetInfoV2(
+	int modelIndex,
+	uint32_t *vertexCount,
+	uint32_t *indexCount,
+	uint32_t *triangleCount )
+{
+	if( triangleCount ) *triangleCount = 0;
+	if( !triangleCount ||
+		!SV_CollisionMeshGetInfo(
+			SV_CollisionGetModel( modelIndex ), vertexCount, indexCount ) )
+		return false;
+	*triangleCount = *indexCount / 3u;
+	return true;
+}
+
+static int SV_BrushCollisionMeshGetDataV2(
+	int modelIndex,
+	float *vertices,
+	uint32_t vertexCapacity,
+	uint32_t *indices,
+	uint32_t indexCapacity,
+	char *triangleTextureNames,
+	uint32_t triangleTextureCapacity )
+{
+	model_t *mod = SV_CollisionGetModel( modelIndex );
+	vec3_t offset;
+	if( !mod )
+		return false;
+	SV_CollisionMeshOriginOffset( mod, offset );
+	return SV_CollisionMeshGetData(
+		mod, offset, vertices, vertexCapacity, indices, indexCapacity,
+		triangleTextureNames, triangleTextureCapacity );
 }
 
 static qboolean SV_IsCollisionBrushEntity( const edict_t *ent )
@@ -2413,6 +2494,22 @@ static xash_brush_collision_mesh_api_t gBrushCollisionMeshAPI =
 	SV_BrushCollisionMeshGetData
 };
 
+static xash_world_collision_mesh_material_api_t gWorldCollisionMeshMaterialAPI =
+{
+	XASH_WORLD_COLLISION_MATERIAL_API_VERSION,
+	SV_WorldCollisionMeshGetInfoV2,
+	SV_WorldCollisionMeshGetDataV2
+};
+
+static xash_brush_collision_mesh_material_api_t gBrushCollisionMeshMaterialAPI =
+{
+	XASH_BRUSH_COLLISION_MATERIAL_API_VERSION,
+	SV_BrushCollisionMeshGetEntityCount,
+	SV_BrushCollisionMeshGetEntityInfo,
+	SV_BrushCollisionMeshGetInfoV2,
+	SV_BrushCollisionMeshGetDataV2
+};
+
 static void *SV_GetNativeObject( const char *name )
 {
 	if( !name )
@@ -2423,6 +2520,10 @@ static void *SV_GetNativeObject( const char *name )
 		return &gWorldCollisionMeshAPI;
 	if( !Q_stricmp( name, "xash_brush_collision_mesh_v1" ))
 		return &gBrushCollisionMeshAPI;
+	if( !Q_stricmp( name, "xash_world_collision_mesh_v2" ))
+		return &gWorldCollisionMeshMaterialAPI;
+	if( !Q_stricmp( name, "xash_brush_collision_mesh_v2" ))
+		return &gBrushCollisionMeshMaterialAPI;
 	return Sys_GetNativeObject( name );
 }
 
