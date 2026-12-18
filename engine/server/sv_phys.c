@@ -2288,7 +2288,7 @@ static qboolean SV_CollisionMeshGetData(
 						textureName,
 						surface->texinfo->texture->name,
 						XASH_COLLISION_TEXTURE_NAME_LENGTH - 1 );
-					textureName[XASH_COLLISION_TEXTURE_NAME_LENGTH - 1] = '\\0';
+					textureName[XASH_COLLISION_TEXTURE_NAME_LENGTH - 1] = '\0';
 				}
 			}
 
