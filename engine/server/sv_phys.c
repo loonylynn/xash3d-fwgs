@@ -2394,6 +2394,8 @@ static int SV_WorldCollisionMeshGetDataV2(
 	uint32_t triangleTextureCapacity )
 {
 	vec3_t offset = { 0.0f, 0.0f, 0.0f };
+	if( !triangleTextureNames )
+		return false;
 	return SV_CollisionMeshGetData(
 		sv.models[WORLD_INDEX], offset, vertices, vertexCapacity,
 		indices, indexCapacity, triangleTextureNames, triangleTextureCapacity );
@@ -2425,7 +2427,7 @@ static int SV_BrushCollisionMeshGetDataV2(
 {
 	model_t *mod = SV_CollisionGetModel( modelIndex );
 	vec3_t offset;
-	if( !mod )
+	if( !mod || !triangleTextureNames )
 		return false;
 	SV_CollisionMeshOriginOffset( mod, offset );
 	return SV_CollisionMeshGetData(
