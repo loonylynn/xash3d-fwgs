@@ -49,7 +49,7 @@ The example illustrates the call sequence; The sprite path passed to EV_FindMode
 trail3d_params_t params = { 0 };
 params.entityIndex = npcEntityIndex;
 params.attachment = muzzleAttachment; // 0 uses entity origin
-params.modelIndex = trailSpriteIndex;
+params.modelIndex = gEngfuncs.pEventAPI->EV_FindModelIndex( "sprites/trail.spr" );
 params.width = 1.0f;
 params.lifetime = 0.12f;
 params.min_section_length = 3.0f;
