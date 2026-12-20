@@ -206,8 +206,11 @@ static void Trail3D_AddSegmentInternal( TRAIL3D *trail, const vec3_t base, const
 	if( endpointMotion < trail->min_section_length && trail->count > 1 )
 	{
 		trail3d_sample_t *previous = Trail3D_GetSample( trail, trail->count - 2 );
-		last->uv_distance = previous->uv_distance +
-			Trail3D_SampleSegmentLength( trail, previous, last );
+		vec3_t previousBaseDelta, previousTipDelta;
+		VectorSubtract( base, previous->origin, previousBaseDelta );
+		VectorSubtract( tip, previous->tip, previousTipDelta );
+		last->uv_distance = previous->uv_distance + Q_max(
+			VectorLength( previousBaseDelta ), VectorLength( previousTipDelta ));
 		VectorCopy( base, last->origin );
 		VectorCopy( tip, last->tip );
 		last->time = time;
