@@ -98,21 +98,31 @@ static void Trail3D_BladePathPosition( const TRAIL3D *trail, const trail3d_sampl
 
 static float Trail3D_BladeTurnDot( const TRAIL3D *trail, unsigned int index )
 {
-	vec3_t previous, current, next, incoming, outgoing;
+	const trail3d_sample_t *previous = Trail3D_GetSample( trail, index - 1 );
+	const trail3d_sample_t *current = Trail3D_GetSample( trail, index );
+	const trail3d_sample_t *next = Trail3D_GetSample( trail, index + 1 );
+	float smallestDot = 1.0f;
 
 	if( index == 0 || index + 1 >= trail->count )
 		return 1.0f;
 
-	Trail3D_BladePathPosition( trail, Trail3D_GetSample( trail, index - 1 ), previous );
-	Trail3D_BladePathPosition( trail, Trail3D_GetSample( trail, index ), current );
-	Trail3D_BladePathPosition( trail, Trail3D_GetSample( trail, index + 1 ), next );
-	VectorSubtract( current, previous, incoming );
-	VectorSubtract( next, current, outgoing );
+	for( int edge = 0; edge < 2; edge++ )
+	{
+		vec3_t incoming, outgoing;
+		const vec3_t *p = edge ? &previous->tip : &previous->origin;
+		const vec3_t *c = edge ? &current->tip : &current->origin;
+		const vec3_t *n = edge ? &next->tip : &next->origin;
 
-	if( Trail3D_Normalize( incoming ) < 0.001f || Trail3D_Normalize( outgoing ) < 0.001f )
-		return -1.0f;
+		VectorSubtract( *c, *p, incoming );
+		VectorSubtract( *n, *c, outgoing );
+		if( Trail3D_Normalize( incoming ) < 0.001f ||
+			Trail3D_Normalize( outgoing ) < 0.001f )
+			return -1.0f;
 
-	return DotProduct( incoming, outgoing );
+		smallestDot = Q_min( smallestDot, DotProduct( incoming, outgoing ) );
+	}
+
+	return smallestDot;
 }
 
 static qboolean Trail3D_BladeCanSmooth( const TRAIL3D *trail, unsigned int segment )
