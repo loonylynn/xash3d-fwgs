@@ -137,13 +137,15 @@ static void Trail3D_BladePathPosition( const TRAIL3D *trail, const trail3d_sampl
 
 static float Trail3D_BladeTurnDot( const TRAIL3D *trail, unsigned int index )
 {
-	const trail3d_sample_t *previous = Trail3D_GetSample( trail, index - 1 );
-	const trail3d_sample_t *current = Trail3D_GetSample( trail, index );
-	const trail3d_sample_t *next = Trail3D_GetSample( trail, index + 1 );
+	const trail3d_sample_t *previous, *current, *next;
 	float smallestDot = 1.0f;
 
 	if( index == 0 || index + 1 >= trail->count )
 		return 1.0f;
+
+	previous = Trail3D_GetSample( trail, index - 1 );
+	current = Trail3D_GetSample( trail, index );
+	next = Trail3D_GetSample( trail, index + 1 );
 
 	for( int edge = 0; edge < 2; edge++ )
 	{
