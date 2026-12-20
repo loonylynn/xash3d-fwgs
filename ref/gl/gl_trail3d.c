@@ -77,8 +77,6 @@ static void Trail3D_ComputeBounds( const TRAIL3D *trail, vec3_t mins, vec3_t max
 	if( FBitSet( trail->flags, TRAIL3D_F_BLADE_SWEEP ))
 	{
 		for( int axis = 0; axis < 3; axis++ )
-			mins[axis] = maxs[axis] = first->tip[axis] < mins[axis] ? first->tip[axis] : first->tip[axis];
-		for( int axis = 0; axis < 3; axis++ )
 		{
 			mins[axis] = Q_min( mins[axis], first->tip[axis] );
 			maxs[axis] = Q_max( maxs[axis], first->tip[axis] );
