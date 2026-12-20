@@ -122,17 +122,13 @@ static float Trail3D_Normalize( vec3_t vector )
 }
 
 
-static void Trail3D_BladePathPosition( const TRAIL3D *trail, const trail3d_sample_t *sample, vec3_t position )
+static float Trail3D_BladeSegmentLength( const trail3d_sample_t *a,
+	const trail3d_sample_t *b )
 {
-	if( FBitSet( trail->flags, TRAIL3D_F_BLADE_SWEEP ))
-	{
-		VectorAdd( sample->origin, sample->tip, position );
-		VectorScale( position, 0.5f, position );
-	}
-	else
-	{
-		VectorCopy( sample->origin, position );
-	}
+	vec3_t baseDelta, tipDelta;
+	VectorSubtract( b->origin, a->origin, baseDelta );
+	VectorSubtract( b->tip, a->tip, tipDelta );
+	return Q_max( VectorLength( baseDelta ), VectorLength( tipDelta ) );
 }
 
 static float Trail3D_BladeTurnDot( const TRAIL3D *trail, unsigned int index )
@@ -240,11 +236,7 @@ static void Trail3D_DrawBladeVertices( TRAIL3D *trail, float totalLength )
 			continue;
 
 		const trail3d_sample_t *next = Trail3D_GetSample( trail, i + 1 );
-		vec3_t here, there, delta;
-		Trail3D_BladePathPosition( trail, sample, here );
-		Trail3D_BladePathPosition( trail, next, there );
-		VectorSubtract( there, here, delta );
-		float segmentLength = VectorLength( delta );
+		float segmentLength = Trail3D_BladeSegmentLength( sample, next );
 
 		if( Trail3D_BladeCanSmooth( trail, i ))
 		{
@@ -285,11 +277,8 @@ static void Trail3D_DrawOne( TRAIL3D *trail )
 
 	for( unsigned int i = 1; i < trail->count; i++ )
 	{
-		vec3_t a, b, delta;
-		Trail3D_BladePathPosition( trail, Trail3D_GetSample( trail, i - 1 ), a );
-		Trail3D_BladePathPosition( trail, Trail3D_GetSample( trail, i ), b );
-		VectorSubtract( b, a, delta );
-		totalLength += VectorLength( delta );
+		totalLength += Trail3D_BladeSegmentLength(
+			Trail3D_GetSample( trail, i - 1 ), Trail3D_GetSample( trail, i ));
 	}
 	if( totalLength < 0.001f )
 		return;

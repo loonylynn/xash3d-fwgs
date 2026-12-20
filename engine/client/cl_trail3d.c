@@ -79,17 +79,20 @@ static void Trail3D_NormalizeUp( vec3_t up )
 		VectorScale( up, 1.0f / length, up );
 }
 
-static void Trail3D_GetPathPosition( const TRAIL3D *trail, const trail3d_sample_t *sample, vec3_t position )
+static float Trail3D_SampleSegmentLength( const TRAIL3D *trail,
+	const trail3d_sample_t *a, const trail3d_sample_t *b )
 {
+	vec3_t delta;
 	if( FBitSet( trail->flags, TRAIL3D_F_BLADE_SWEEP ))
 	{
-		VectorAdd( sample->origin, sample->tip, position );
-		VectorScale( position, 0.5f, position );
+		vec3_t tipDelta;
+		VectorSubtract( b->origin, a->origin, delta );
+		VectorSubtract( b->tip, a->tip, tipDelta );
+		return Q_max( VectorLength( delta ), VectorLength( tipDelta ) );
 	}
-	else
-	{
-		VectorCopy( sample->origin, position );
-	}
+
+	VectorSubtract( b->origin, a->origin, delta );
+	return VectorLength( delta );
 }
 
 static void Trail3D_StorePoint( TRAIL3D *trail, const vec3_t origin, const vec3_t up, float time, float uvDistance )
@@ -131,11 +134,7 @@ static float Trail3D_TotalLength( const TRAIL3D *trail )
 	{
 		const trail3d_sample_t *a = Trail3D_GetSampleConst( trail, i - 1 );
 		const trail3d_sample_t *b = Trail3D_GetSampleConst( trail, i );
-		vec3_t aPosition, bPosition, delta;
-		Trail3D_GetPathPosition( trail, a, aPosition );
-		Trail3D_GetPathPosition( trail, b, bPosition );
-		VectorSubtract( bPosition, aPosition, delta );
-		total += VectorLength( delta );
+		total += Trail3D_SampleSegmentLength( trail, a, b );
 	}
 
 	return total;
@@ -183,8 +182,8 @@ static void Trail3D_AddSegmentInternal( TRAIL3D *trail, const vec3_t base, const
 {
 	static const vec3_t defaultUp = { 0.0f, 0.0f, 1.0f };
 	trail3d_sample_t *last;
-	vec3_t newCenter, oldCenter, baseDelta, tipDelta, centerDelta;
-	float endpointMotion, centerDistance, uvDistance;
+	vec3_t baseDelta, tipDelta;
+	float endpointMotion, uvDistance;
 
 	if( !trail || !base || !tip || !trail->emitting )
 		return;
@@ -204,21 +203,11 @@ static void Trail3D_AddSegmentInternal( TRAIL3D *trail, const vec3_t base, const
 	if( endpointMotion < 0.0001f )
 		return;
 
-	VectorAdd( base, tip, newCenter );
-	VectorScale( newCenter, 0.5f, newCenter );
-	VectorAdd( last->origin, last->tip, oldCenter );
-	VectorScale( oldCenter, 0.5f, oldCenter );
-	VectorSubtract( newCenter, oldCenter, centerDelta );
-	centerDistance = VectorLength( centerDelta );
-
 	if( endpointMotion < trail->min_section_length && trail->count > 1 )
 	{
 		trail3d_sample_t *previous = Trail3D_GetSample( trail, trail->count - 2 );
-		vec3_t previousCenter, fromPrevious;
-		VectorAdd( previous->origin, previous->tip, previousCenter );
-		VectorScale( previousCenter, 0.5f, previousCenter );
-		VectorSubtract( newCenter, previousCenter, fromPrevious );
-		last->uv_distance = previous->uv_distance + VectorLength( fromPrevious );
+		last->uv_distance = previous->uv_distance +
+			Trail3D_SampleSegmentLength( trail, previous, last );
 		VectorCopy( base, last->origin );
 		VectorCopy( tip, last->tip );
 		last->time = time;
@@ -226,7 +215,7 @@ static void Trail3D_AddSegmentInternal( TRAIL3D *trail, const vec3_t base, const
 		return;
 	}
 
-	uvDistance = last->uv_distance + centerDistance;
+	uvDistance = last->uv_distance + endpointMotion;
 	Trail3D_StorePoint( trail, base, defaultUp, time, uvDistance );
 	last = Trail3D_GetSample( trail, trail->count - 1 );
 	VectorCopy( tip, last->tip );
@@ -331,11 +320,7 @@ static void Trail3D_TrimLength( TRAIL3D *trail )
 	{
 		const trail3d_sample_t *oldest = Trail3D_GetSampleConst( trail, 0 );
 		const trail3d_sample_t *next = Trail3D_GetSampleConst( trail, 1 );
-		vec3_t oldestPosition, nextPosition, delta;
-		Trail3D_GetPathPosition( trail, oldest, oldestPosition );
-		Trail3D_GetPathPosition( trail, next, nextPosition );
-		VectorSubtract( nextPosition, oldestPosition, delta );
-		total -= VectorLength( delta );
+		total -= Trail3D_SampleSegmentLength( trail, oldest, next );
 		Trail3D_PopOldest( trail );
 	}
 
@@ -343,11 +328,8 @@ static void Trail3D_TrimLength( TRAIL3D *trail )
 	{
 		trail3d_sample_t *oldest = Trail3D_GetSample( trail, 0 );
 		trail3d_sample_t *next = Trail3D_GetSample( trail, 1 );
-		vec3_t oldestPosition, nextPosition, delta;
-		Trail3D_GetPathPosition( trail, oldest, oldestPosition );
-		Trail3D_GetPathPosition( trail, next, nextPosition );
-		VectorSubtract( nextPosition, oldestPosition, delta );
-		float length = VectorLength( delta );
+		vec3_t delta;
+		float length = Trail3D_SampleSegmentLength( trail, oldest, next );
 
 		if( length > 0.0001f )
 		{
