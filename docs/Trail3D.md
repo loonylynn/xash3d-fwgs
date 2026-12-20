@@ -23,7 +23,7 @@ entityIndex == 0 selects explicit-point mode. For entity-follow mode, attachment
 
 ```c
 trail3d_params_t params = { 0 };
-params.modelIndex = trailSpriteIndex; // valid precached sprite model index
+params.modelIndex = gEngfuncs.pEventAPI->EV_FindModelIndex( "sprites/trail.spr" );
 params.width = 1.5f;
 params.lifetime = 0.18f;
 params.min_section_length = 2.0f;
@@ -40,7 +40,7 @@ gEngfuncs.pEfxAPI->R_Trail3DAddPoint( trail, impact, NULL );
 gEngfuncs.pEfxAPI->R_Trail3DSetEmitting( trail, 0 );
 ```
 
-The example illustrates the call sequence; trailSpriteIndex must identify a valid precached sprite. Use the EFX table exposed by the target SDK and destroy the handle when finished.
+The example illustrates the call sequence; The sprite path passed to EV_FindModelIndex must be precached and resolve to a sprite model. Use the EFX table exposed by the target SDK and destroy the handle when finished.
 
 
 ## Example: NPC muzzle / attachment trail
