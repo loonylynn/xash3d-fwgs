@@ -95,6 +95,18 @@ static void Trail3D_ComputeBounds( const TRAIL3D *trail, vec3_t mins, vec3_t max
 	}
 }
 
+static float Trail3D_Normalize( vec3_t vector )
+{
+	float length = VectorLength( vector );
+
+	if( length > 0.000001f )
+		VectorScale( vector, 1.0f / length, vector );
+	else
+		VectorClear( vector );
+
+	return length;
+}
+
 static void Trail3D_DrawOne( TRAIL3D *trail )
 {
 	model_t *model;
@@ -146,7 +158,7 @@ static void Trail3D_DrawOne( TRAIL3D *trail )
 		else
 			VectorSubtract( Trail3D_GetSample( trail, i + 1 )->origin, Trail3D_GetSample( trail, i - 1 )->origin, tangent );
 
-		if( VectorNormalize( tangent ) < 0.001f )
+		if( Trail3D_Normalize( tangent  ) < 0.001f )
 		{
 			if( i > 0 )
 				VectorCopy( previousSide, side );
@@ -156,17 +168,17 @@ static void Trail3D_DrawOne( TRAIL3D *trail )
 		else if( FBitSet( trail->flags, TRAIL3D_F_LOCAL ))
 		{
 			CrossProduct( sample->up, tangent, side );
-			if( VectorNormalize( side ) < 0.001f )
+			if( Trail3D_Normalize( side  ) < 0.001f )
 				VectorCopy( RI.vright, side );
 		}
 		else
 		{
 			VectorSubtract( RI.rvp.vieworigin, sample->origin, viewDirection );
 			CrossProduct( tangent, viewDirection, side );
-			if( VectorNormalize( side ) < 0.001f )
+			if( Trail3D_Normalize( side  ) < 0.001f )
 			{
 				CrossProduct( tangent, RI.vup, side );
-				if( VectorNormalize( side ) < 0.001f )
+				if( Trail3D_Normalize( side  ) < 0.001f )
 					VectorCopy( RI.vright, side );
 			}
 		}
