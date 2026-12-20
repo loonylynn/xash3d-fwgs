@@ -71,12 +71,12 @@ static const trail3d_sample_t *Trail3D_GetSampleConst( const TRAIL3D *trail, uns
 
 static void Trail3D_NormalizeUp( vec3_t up )
 {
-	if( VectorNormalize( up ) < 0.001f )
-	{
-		up[0] = 0.0f;
-		up[1] = 0.0f;
-		up[2] = 1.0f;
-	}
+	float length = VectorLength( up );
+
+	if( length < 0.001f )
+		VectorSet( up, 0.0f, 0.0f, 1.0f );
+	else
+		VectorScale( up, 1.0f / length, up );
 }
 
 static void Trail3D_StorePoint( TRAIL3D *trail, const vec3_t origin, const vec3_t up, float time, float uvDistance )
