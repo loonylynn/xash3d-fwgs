@@ -174,11 +174,7 @@ static void Trail3D_DrawBladeVertices( TRAIL3D *trail, float totalLength )
 {
 	float distanceFromOldest = 0.0f;
 
-	if( FBitSet( trail->flags, TRAIL3D_F_BLADE_SWEEP ))
-	{
-		Trail3D_DrawBladeVertices( trail, totalLength );
-	}
-	else for( unsigned int i = 0; i < trail->count; i++ )
+	for( unsigned int i = 0; i < trail->count; i++ )
 	{
 		const trail3d_sample_t *sample = Trail3D_GetSample( trail, i );
 		float ratio = bound( 0.0f, 1.0f - distanceFromOldest / totalLength, 1.0f );
@@ -255,7 +251,11 @@ static void Trail3D_DrawOne( TRAIL3D *trail )
 	TriCullFace( TRI_NONE );
 	TriBegin( TRI_TRIANGLE_STRIP );
 
-	for( unsigned int i = 0; i < trail->count; i++ )
+	if( FBitSet( trail->flags, TRAIL3D_F_BLADE_SWEEP ))
+	{
+		Trail3D_DrawBladeVertices( trail, totalLength );
+	}
+	else for( unsigned int i = 0; i < trail->count; i++ )
 	{
 		const trail3d_sample_t *sample = Trail3D_GetSample( trail, i );
 		vec3_t tangent, side, viewDirection, left, right;
