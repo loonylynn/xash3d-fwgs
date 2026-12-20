@@ -189,8 +189,7 @@ static void Trail3D_DrawOne( TRAIL3D *trail )
 
 		if( FBitSet( trail->flags, TRAIL3D_F_TILE ))
 		{
-			float distanceFromHead = totalLength - distanceFromOldest;
-			u = ( FBitSet( trail->flags, TRAIL3D_F_PIN_UV ) ? sample->uv_distance : distanceFromHead ) * trail->tiling_multiplier;
+			u = ( FBitSet( trail->flags, TRAIL3D_F_PIN_UV ) ? sample->uv_distance : distanceFromOldest ) * trail->tiling_multiplier;
 		}
 		else
 		{
