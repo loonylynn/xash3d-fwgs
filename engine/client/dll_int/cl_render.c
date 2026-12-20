@@ -113,6 +113,8 @@ intptr_t CL_RenderGetParm( const int parm, const int arg, const qboolean checkRe
 {
 	switch( parm )
 	{
+	case PARM_TRAIL3D_BLADE_SWEEP:
+		return 1;
 	case PARM_BSP2_SUPPORTED:
 		return 1;
 	case PARAM_GAMEPAUSED:
