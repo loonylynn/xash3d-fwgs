@@ -108,6 +108,7 @@ static float Trail3D_BladeTurnDot( const TRAIL3D *trail, unsigned int index )
 	current = Trail3D_GetSample( trail, index );
 	next = Trail3D_GetSample( trail, index + 1 );
 
+	int validEdges = 0;
 	for( int edge = 0; edge < 2; edge++ )
 	{
 		vec3_t incoming, outgoing;
@@ -119,12 +120,13 @@ static float Trail3D_BladeTurnDot( const TRAIL3D *trail, unsigned int index )
 		VectorSubtract( *n, *c, outgoing );
 		if( Trail3D_Normalize( incoming ) < 0.001f ||
 			Trail3D_Normalize( outgoing ) < 0.001f )
-			return -1.0f;
+			continue;
 
 		smallestDot = Q_min( smallestDot, DotProduct( incoming, outgoing ) );
+		validEdges++;
 	}
 
-	return smallestDot;
+	return validEdges ? smallestDot : 1.0f;
 }
 
 static qboolean Trail3D_BladeCanSmooth( const TRAIL3D *trail, unsigned int segment )
