@@ -117,11 +117,11 @@ struct dlight_s;
 #define TRAIL3D_MAX_KEYS   8
 
 #define TRAIL3D_F_FOLLOW_ENTITY (1 << 0)
-#define TRAIL3D_F_ADDITIVE      (1 << 0)
-#define TRAIL3D_F_LOCAL         (1 << 1)
-#define TRAIL3D_F_LIMIT_LENGTH (1 << 2)
-#define TRAIL3D_F_TILE          (1 << 3)
-#define TRAIL3D_F_PIN_UV        (1 << 4)
+#define TRAIL3D_F_ADDITIVE      (1 << 1)
+#define TRAIL3D_F_LOCAL         (1 << 2)
+#define TRAIL3D_F_LIMIT_LENGTH  (1 << 3)
+#define TRAIL3D_F_TILE          (1 << 4)
+#define TRAIL3D_F_PIN_UV        (1 << 5)
 
 typedef struct trail3d_s TRAIL3D;
 
