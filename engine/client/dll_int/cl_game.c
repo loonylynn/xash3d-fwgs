@@ -3754,6 +3754,16 @@ static efx_api_t gEfxApi =
 	R_LookupColor,
 	CL_DecalRemoveAll,
 	CL_FireCustomDecal,
+	R_Trail3DCreate,
+	R_Trail3DAddPoint,
+	R_Trail3DSetEntity,
+	R_Trail3DSetEmitting,
+	R_Trail3DSetWidth,
+	R_Trail3DSetColor,
+	R_Trail3DSetWidthCurve,
+	R_Trail3DSetColorGradient,
+	R_Trail3DClear,
+	R_Trail3DDestroy,
 };
 
 static event_api_t gEventApi =
@@ -3973,6 +3983,7 @@ void CL_UnloadProgs( void )
 	CL_FreeEdicts();
 	CL_FreeTempEnts();
 	CL_FreeViewBeams();
+	CL_FreeTrail3D();
 	CL_FreeParticles();
 	CL_ClearAllRemaps();
 	Mod_ClearUserData();
@@ -4257,6 +4268,7 @@ qboolean CL_LoadProgs( const char *name )
 	CL_InitTitles( "titles.txt" );
 	CL_InitParticles( );
 	CL_InitViewBeams( );
+	CL_InitTrail3D( );
 	CL_InitTempEnts( );
 
 	if( !R_InitRenderAPI( ))	// Xash3D extension

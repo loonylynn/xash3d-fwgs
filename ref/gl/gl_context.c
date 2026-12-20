@@ -569,5 +569,6 @@ const ref_interface_t gReffuncs =
 
 	VGUI_SetupDrawing,
 	R_StudioRestoreDecal,
+	CL_DrawTrail3D,
 };
 

@@ -2090,6 +2090,7 @@ void CL_DrawEFX( float time, qboolean fTrans )
 		R_FreeDeadParticles( &cl_active_tracers );
 		if( cl_draw_tracers.value )
 			ref.dllFuncs.CL_DrawTracers( time, cl_active_tracers );
+		CL_RunTrail3D( time );
 	}
 }
 

@@ -369,6 +369,7 @@ void SCR_TimeRefresh_f( void );
 // gl_beams.c
 //
 void CL_DrawBeams( int fTrans, BEAM *active_beams );
+void CL_DrawTrail3D( int fTrans, TRAIL3D *active_trails );
 
 //
 // gl_cull.c

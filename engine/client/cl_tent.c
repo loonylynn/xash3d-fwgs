@@ -3071,6 +3071,7 @@ void CL_ClearEffects( void )
 	CL_ClearDlights ();
 	CL_ClearTempEnts ();
 	CL_ClearViewBeams ();
+	CL_ClearTrail3D ();
 	CL_ClearParticles ();
 	CL_ClearLightStyles ();
 }
