@@ -3764,6 +3764,7 @@ static efx_api_t gEfxApi =
 	R_Trail3DSetColorGradient,
 	R_Trail3DClear,
 	R_Trail3DDestroy,
+	R_Trail3DAddSegment,
 };
 
 static event_api_t gEventApi =

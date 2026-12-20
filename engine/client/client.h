@@ -1113,6 +1113,7 @@ void CL_FreeTrail3D( void );
 void CL_RunTrail3D( float frametime );
 TRAIL3D *R_Trail3DCreate( const trail3d_params_t *params );
 void R_Trail3DAddPoint( TRAIL3D *trail, const float *origin, const float *up );
+void R_Trail3DAddSegment( TRAIL3D *trail, const float *base, const float *tip );
 void R_Trail3DSetEntity( TRAIL3D *trail, int entityIndex, int attachment );
 void R_Trail3DSetEmitting( TRAIL3D *trail, int emitting );
 void R_Trail3DSetWidth( TRAIL3D *trail, float width );

@@ -122,6 +122,7 @@ struct dlight_s;
 #define TRAIL3D_F_LIMIT_LENGTH  (1 << 3)
 #define TRAIL3D_F_TILE          (1 << 4)
 #define TRAIL3D_F_PIN_UV        (1 << 5)
+#define TRAIL3D_F_BLADE_SWEEP   (1 << 6) // samples are paired blade base/tip poses
 
 typedef struct trail3d_s TRAIL3D;
 
@@ -139,10 +140,12 @@ typedef struct trail3d_color_key_s
 
 typedef struct trail3d_sample_s
 {
-	vec3_t origin;
+	vec3_t origin;       // centerline point, or blade base for TRAIL3D_F_BLADE_SWEEP
 	vec3_t up;
 	float time;
 	float uv_distance;
+	vec3_t tip;          // second edge point for TRAIL3D_F_BLADE_SWEEP
+	float alpha;         // age-based fade, updated by the client Trail3D runtime
 } trail3d_sample_t;
 
 typedef struct trail3d_params_s
@@ -260,6 +263,8 @@ struct efx_api_s
 	void (*R_Trail3DSetColorGradient)( TRAIL3D *trail, const trail3d_color_key_t *keys, int count );
 	void (*R_Trail3DClear)( TRAIL3D *trail );
 	void (*R_Trail3DDestroy)( TRAIL3D *trail );
+	// Append-only extension: add a paired base/tip pose to a blade-sweep trail.
+	void (*R_Trail3DAddSegment)( TRAIL3D *trail, const float *base, const float *tip );
 };
 
 #endif//R_EFX_H

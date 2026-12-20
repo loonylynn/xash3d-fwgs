@@ -82,6 +82,147 @@ static float Trail3D_Normalize( vec3_t vector )
 	return length;
 }
 
+
+static void Trail3D_BladePathPosition( const TRAIL3D *trail, const trail3d_sample_t *sample, vec3_t position )
+{
+	if( FBitSet( trail->flags, TRAIL3D_F_BLADE_SWEEP ))
+	{
+		VectorAdd( sample->origin, sample->tip, position );
+		VectorScale( position, 0.5f, position );
+	}
+	else
+	{
+		VectorCopy( sample->origin, position );
+	}
+}
+
+static float Trail3D_BladeTurnDot( const TRAIL3D *trail, unsigned int index )
+{
+	vec3_t previous, current, next, incoming, outgoing;
+
+	if( index == 0 || index + 1 >= trail->count )
+		return 1.0f;
+
+	Trail3D_BladePathPosition( trail, Trail3D_GetSample( trail, index - 1 ), previous );
+	Trail3D_BladePathPosition( trail, Trail3D_GetSample( trail, index ), current );
+	Trail3D_BladePathPosition( trail, Trail3D_GetSample( trail, index + 1 ), next );
+	VectorSubtract( current, previous, incoming );
+	VectorSubtract( next, current, outgoing );
+
+	if( Trail3D_Normalize( incoming ) < 0.001f || Trail3D_Normalize( outgoing ) < 0.001f )
+		return -1.0f;
+
+	return DotProduct( incoming, outgoing );
+}
+
+static qboolean Trail3D_BladeCanSmooth( const TRAIL3D *trail, unsigned int segment )
+{
+	if( trail->count < 3 )
+		return false;
+	if( segment > 0 && Trail3D_BladeTurnDot( trail, segment ) < 0.55f )
+		return false;
+	if( segment + 2 < trail->count &&
+		Trail3D_BladeTurnDot( trail, segment + 1 ) < 0.55f )
+		return false;
+	return true;
+}
+
+static float Trail3D_BladeCoordinate( const trail3d_sample_t *sample, qboolean tip, int axis )
+{
+	return tip ? sample->tip[axis] : sample->origin[axis];
+}
+
+static void Trail3D_BladeCatmullRom( const TRAIL3D *trail, unsigned int segment,
+	qboolean tip, float t, vec3_t output )
+{
+	const trail3d_sample_t *p0 = Trail3D_GetSample( trail, segment > 0 ? segment - 1 : segment );
+	const trail3d_sample_t *p1 = Trail3D_GetSample( trail, segment );
+	const trail3d_sample_t *p2 = Trail3D_GetSample( trail, segment + 1 );
+	const trail3d_sample_t *p3 = Trail3D_GetSample( trail,
+		segment + 2 < trail->count ? segment + 2 : segment + 1 );
+	float t2 = t * t;
+	float t3 = t2 * t;
+
+	for( int axis = 0; axis < 3; axis++ )
+	{
+		float a = Trail3D_BladeCoordinate( p0, tip, axis );
+		float b = Trail3D_BladeCoordinate( p1, tip, axis );
+		float c = Trail3D_BladeCoordinate( p2, tip, axis );
+		float d = Trail3D_BladeCoordinate( p3, tip, axis );
+		output[axis] = 0.5f * ( 2.0f * b + ( -a + c ) * t +
+			( 2.0f * a - 5.0f * b + 4.0f * c - d ) * t2 +
+			( -a + 3.0f * b - 3.0f * c + d ) * t3 );
+	}
+}
+
+static void Trail3D_EmitBladeSection( const TRAIL3D *trail,
+	const vec3_t base, const vec3_t tip, float ratio, float u, float alpha )
+{
+	float color[4];
+	Trail3D_SampleColor( trail, ratio, color );
+	color[3] = bound( 0.0f, color[3] * alpha, 1.0f );
+
+	TriColor4f( color[0], color[1], color[2], color[3] );
+	TriTexCoord2f( u, 0.0f );
+	TriVertex3fv( base );
+	TriColor4f( color[0], color[1], color[2], color[3] );
+	TriTexCoord2f( u, 1.0f );
+	TriVertex3fv( tip );
+}
+
+static void Trail3D_DrawBladeVertices( TRAIL3D *trail, float totalLength )
+{
+	float distanceFromOldest = 0.0f;
+
+	if( FBitSet( trail->flags, TRAIL3D_F_BLADE_SWEEP ))
+	{
+		Trail3D_DrawBladeVertices( trail, totalLength );
+	}
+	else for( unsigned int i = 0; i < trail->count; i++ )
+	{
+		const trail3d_sample_t *sample = Trail3D_GetSample( trail, i );
+		float ratio = bound( 0.0f, 1.0f - distanceFromOldest / totalLength, 1.0f );
+		float u = ( FBitSet( trail->flags, TRAIL3D_F_PIN_UV ) ?
+			sample->uv_distance : distanceFromOldest ) * trail->tiling_multiplier;
+		Trail3D_EmitBladeSection( trail, sample->origin, sample->tip,
+			ratio, u, sample->alpha );
+
+		if( i + 1 >= trail->count )
+			continue;
+
+		const trail3d_sample_t *next = Trail3D_GetSample( trail, i + 1 );
+		vec3_t here, there, delta;
+		Trail3D_BladePathPosition( trail, sample, here );
+		Trail3D_BladePathPosition( trail, next, there );
+		VectorSubtract( there, here, delta );
+		float segmentLength = VectorLength( delta );
+
+		if( Trail3D_BladeCanSmooth( trail, i ))
+		{
+			for( int subdivision = 1; subdivision <= 2; subdivision++ )
+			{
+				float t = (float)subdivision / 3.0f;
+				float interpolatedRatio = bound( 0.0f,
+					1.0f - ( distanceFromOldest + segmentLength * t ) / totalLength, 1.0f );
+				float interpolatedDistance = sample->uv_distance +
+					( next->uv_distance - sample->uv_distance ) * t;
+				float interpolatedU = ( FBitSet( trail->flags, TRAIL3D_F_PIN_UV ) ?
+					interpolatedDistance : distanceFromOldest + segmentLength * t ) *
+					trail->tiling_multiplier;
+				float interpolatedAlpha = sample->alpha +
+					( next->alpha - sample->alpha ) * t;
+				vec3_t base, tip;
+				Trail3D_BladeCatmullRom( trail, i, false, t, base );
+				Trail3D_BladeCatmullRom( trail, i, true, t, tip );
+				Trail3D_EmitBladeSection( trail, base, tip,
+					interpolatedRatio, interpolatedU, interpolatedAlpha );
+			}
+		}
+
+		distanceFromOldest += segmentLength;
+	}
+}
+
 static void Trail3D_DrawOne( TRAIL3D *trail )
 {
 	model_t *model;
@@ -94,8 +235,10 @@ static void Trail3D_DrawOne( TRAIL3D *trail )
 
 	for( unsigned int i = 1; i < trail->count; i++ )
 	{
-		vec3_t delta;
-		VectorSubtract( Trail3D_GetSample( trail, i )->origin, Trail3D_GetSample( trail, i - 1 )->origin, delta );
+		vec3_t a, b, delta;
+		Trail3D_BladePathPosition( trail, Trail3D_GetSample( trail, i - 1 ), a );
+		Trail3D_BladePathPosition( trail, Trail3D_GetSample( trail, i ), b );
+		VectorSubtract( b, a, delta );
 		totalLength += VectorLength( delta );
 	}
 	if( totalLength < 0.001f )
