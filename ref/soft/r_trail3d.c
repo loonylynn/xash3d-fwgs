@@ -180,10 +180,10 @@ static void Trail3D_EmitBladeSection( const TRAIL3D *trail,
 	color[3] = bound( 0.0f, color[3] * alpha, 1.0f );
 
 	TriColor4f( color[0], color[1], color[2], color[3] );
-	TriTexCoord2f( u, 0.0f );
+	TriTexCoord2f( 0.0f, u );
 	TriVertex3fv( base );
 	TriColor4f( color[0], color[1], color[2], color[3] );
-	TriTexCoord2f( u, 1.0f );
+	TriTexCoord2f( 1.0f, u );
 	TriVertex3fv( tip );
 }
 
@@ -324,10 +324,10 @@ static void Trail3D_DrawOne( TRAIL3D *trail )
 		VectorMA( sample->origin, -halfWidth, side, right );
 
 		TriColor4f( color[0], color[1], color[2], color[3] );
-		TriTexCoord2f( u, 0.0f );
+		TriTexCoord2f( 0.0f, u );
 		TriVertex3fv( left );
 		TriColor4f( color[0], color[1], color[2], color[3] );
-		TriTexCoord2f( u, 1.0f );
+		TriTexCoord2f( 1.0f, u );
 		TriVertex3fv( right );
 
 		if( i + 1 < trail->count )
