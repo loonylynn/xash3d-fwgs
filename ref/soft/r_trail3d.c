@@ -70,32 +70,6 @@ static void Trail3D_SampleColor( const TRAIL3D *trail, float t, float out[4] )
 		out[i] = trail->color[i] * ( a->color[i] + ( b->color[i] - a->color[i] ) * f );
 }
 
-static void Trail3D_ComputeBounds( const TRAIL3D *trail, vec3_t mins, vec3_t maxs )
-{
-	VectorCopy( Trail3D_GetSample( trail, 0 )->origin, mins );
-	VectorCopy( mins, maxs );
-
-	for( unsigned int i = 1; i < trail->count; i++ )
-	{
-		const trail3d_sample_t *sample = Trail3D_GetSample( trail, i );
-		for( int axis = 0; axis < 3; axis++ )
-		{
-			mins[axis] = Q_min( mins[axis], sample->origin[axis] );
-			maxs[axis] = Q_max( maxs[axis], sample->origin[axis] );
-		}
-	}
-
-	float maxWidthScale = 1.0f;
-	for( int i = 0; i < trail->width_key_count; i++ )
-		maxWidthScale = Q_max( maxWidthScale, trail->width_keys[i].value );
-	float padding = trail->width * maxWidthScale;
-	for( int axis = 0; axis < 3; axis++ )
-	{
-		mins[axis] -= padding;
-		maxs[axis] += padding;
-	}
-}
-
 static float Trail3D_Normalize( vec3_t vector )
 {
 	float length = VectorLength( vector );
@@ -111,7 +85,6 @@ static float Trail3D_Normalize( vec3_t vector )
 static void Trail3D_DrawOne( TRAIL3D *trail )
 {
 	model_t *model;
-	vec3_t mins, maxs;
 	float totalLength = 0.0f;
 	float distanceFromOldest = 0.0f;
 	vec3_t previousSide = { 0.0f, 0.0f, 0.0f };
@@ -126,10 +99,6 @@ static void Trail3D_DrawOne( TRAIL3D *trail )
 		totalLength += VectorLength( delta );
 	}
 	if( totalLength < 0.001f )
-		return;
-
-	Trail3D_ComputeBounds( trail, mins, maxs );
-	if( R_CullBox( mins, maxs ))
 		return;
 
 	model = trail->modelIndex > 0 ? CL_ModelHandle( trail->modelIndex ) : NULL;
