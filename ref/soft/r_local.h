@@ -316,6 +316,7 @@ typedef struct image_s
 // gl_beams.c
 //
 void CL_DrawBeams( int fTrans, BEAM *active_beams );
+void CL_DrawTrail3D( int fTrans, TRAIL3D *active_trails );
 
 //
 // gl_decals.c

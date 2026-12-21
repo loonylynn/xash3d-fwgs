@@ -541,5 +541,7 @@ const ref_interface_t gReffuncs =
 	R_FillTriAPI,
 
 	VGUI_SetupDrawing,
+	NULL, // R_RestoreStudioDecal is not implemented by ref_soft
+	CL_DrawTrail3D,
 };
 

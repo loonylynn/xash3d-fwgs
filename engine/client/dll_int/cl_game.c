@@ -3754,6 +3754,17 @@ static efx_api_t gEfxApi =
 	R_LookupColor,
 	CL_DecalRemoveAll,
 	CL_FireCustomDecal,
+	R_Trail3DCreate,
+	R_Trail3DAddPoint,
+	R_Trail3DSetEntity,
+	R_Trail3DSetEmitting,
+	R_Trail3DSetWidth,
+	R_Trail3DSetColor,
+	R_Trail3DSetWidthCurve,
+	R_Trail3DSetColorGradient,
+	R_Trail3DClear,
+	R_Trail3DDestroy,
+	R_Trail3DAddSegment,
 };
 
 static event_api_t gEventApi =
@@ -3973,6 +3984,7 @@ void CL_UnloadProgs( void )
 	CL_FreeEdicts();
 	CL_FreeTempEnts();
 	CL_FreeViewBeams();
+	CL_FreeTrail3D();
 	CL_FreeParticles();
 	CL_ClearAllRemaps();
 	Mod_ClearUserData();
@@ -4059,6 +4071,17 @@ static void CL_InitStudioAPI( void )
 	{
 		clientInterfaceAccepted = clgame.dllFuncs.pfnGetStudioModelInterface(
 			STUDIO_INTERFACE_VERSION, &pStudioDraw, &gStudioAPI ) ? true : false;
+
+		// Keep Studio API v3 clients working. The v4 callback is read only
+		// when the interface explicitly reports version 4 or newer.
+		if( !clientInterfaceAccepted &&
+			STUDIO_INTERFACE_VERSION > STUDIO_INTERFACE_VERSION_LEGACY )
+		{
+			pStudioDraw = &gDefaultStudioDraw;
+			clientInterfaceAccepted = clgame.dllFuncs.pfnGetStudioModelInterface(
+				STUDIO_INTERFACE_VERSION_LEGACY, &pStudioDraw, &gStudioAPI ) ? true : false;
+		}
+
 		if( !clientInterfaceAccepted )
 			pStudioDraw = &gDefaultStudioDraw;
 	}
@@ -4068,9 +4091,11 @@ static void CL_InitStudioAPI( void )
 		pStudioDraw->StudioDrawModel && pStudioDraw->StudioDrawPlayer )
 	{
 		Con_Reportf(
-			S_NOTE "[studio API] Client interface v%d accepted; ragdoll-pose callback=%s.\n",
+			S_NOTE "[studio API] Client interface v%d accepted; ragdoll-pose callback=%s; built-in Trail3D callback=%s.\n",
 			pStudioDraw->version,
-			pStudioDraw->StudioHasRagdollPose ? "present" : "missing"
+			pStudioDraw->StudioHasRagdollPose ? "present" : "missing",
+			(pStudioDraw->version >= STUDIO_INTERFACE_VERSION &&
+			 pStudioDraw->StudioCaptureTrail3D) ? "present" : "missing"
 		);
 		if( !pStudioDraw->StudioHasRagdollPose )
 			Con_Reportf( S_WARN "[studio API] Client renderer cannot consume physics-ragdoll snapshots.\n" );
@@ -4257,6 +4282,7 @@ qboolean CL_LoadProgs( const char *name )
 	CL_InitTitles( "titles.txt" );
 	CL_InitParticles( );
 	CL_InitViewBeams( );
+	CL_InitTrail3D( );
 	CL_InitTempEnts( );
 
 	if( !R_InitRenderAPI( ))	// Xash3D extension

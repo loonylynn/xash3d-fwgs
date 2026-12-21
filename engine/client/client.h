@@ -21,6 +21,7 @@ GNU General Public License for more details.
 #include "cdll_int.h"
 #include "menu_int.h"
 #include "cl_entity.h"
+#include "r_efx.h"
 #include "mod_local.h"
 #include "pmove.h"
 #include "pm_defs.h"
@@ -1106,6 +1107,21 @@ void CL_TempEntUpdate( void );
 void CL_InitViewBeams( void );
 void CL_ClearViewBeams( void );
 void CL_FreeViewBeams( void );
+void CL_InitTrail3D( void );
+void CL_ClearTrail3D( void );
+void CL_FreeTrail3D( void );
+void CL_RunTrail3D( float frametime );
+TRAIL3D *R_Trail3DCreate( const trail3d_params_t *params );
+void R_Trail3DAddPoint( TRAIL3D *trail, const float *origin, const float *up );
+void R_Trail3DAddSegment( TRAIL3D *trail, const float *base, const float *tip );
+void R_Trail3DSetEntity( TRAIL3D *trail, int entityIndex, int attachment );
+void R_Trail3DSetEmitting( TRAIL3D *trail, int emitting );
+void R_Trail3DSetWidth( TRAIL3D *trail, float width );
+void R_Trail3DSetColor( TRAIL3D *trail, const float *color );
+void R_Trail3DSetWidthCurve( TRAIL3D *trail, const trail3d_curve_key_t *keys, int count );
+void R_Trail3DSetColorGradient( TRAIL3D *trail, const trail3d_color_key_t *keys, int count );
+void R_Trail3DClear( TRAIL3D *trail );
+void R_Trail3DDestroy( TRAIL3D *trail );
 cl_entity_t *R_BeamGetEntity( int index );
 void CL_KillDeadBeams( cl_entity_t *pDeadEntity );
 void CL_ParseViewBeam( sizebuf_t *msg, int beamType );

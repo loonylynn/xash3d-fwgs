@@ -669,6 +669,8 @@ typedef struct ref_interface_s
 
 	// Restore a studio decal captured by R_CreateDecalList.
 	void	(*R_RestoreStudioDecal)( const struct decallist_s *entry, int textureIndex );
+	// Runtime Trail3D callback; appended to preserve existing interface offsets.
+	void (*CL_DrawTrail3D)( int fTrans, TRAIL3D *trails );
 } ref_interface_t;
 
 typedef int (*REFAPI)( int version, ref_interface_t *pFunctionTable, ref_api_t* engfuncs, ref_globals_t *pGlobals );
