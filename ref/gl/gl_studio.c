@@ -7747,6 +7747,20 @@ static int R_StudioDrawModel( int flags )
 		R_StudioMergeBones( RI.currententity, RI.currentmodel );
 	else R_StudioSetupBones( RI.currententity );
 
+	/*
+	 * The built-in Studio renderer does not enter the client's
+	 * StudioModelRenderer::StudioDrawModel callback. Forward the live
+	 * viewmodel pose after the engine has evaluated its final bone matrices.
+	 */
+	if( ( flags & STUDIO_RENDER ) && !g_studioDepthOnly &&
+		RI.currententity == tr.viewent &&
+		pStudioDraw && pStudioDraw->version >= STUDIO_INTERFACE_VERSION &&
+		pStudioDraw->StudioCaptureTrail3D )
+	{
+		pStudioDraw->StudioCaptureTrail3D(
+			RI.currententity, RI.currentmodel, m_pStudioHeader );
+	}
+
 	R_StudioSaveBones();
 
 	if( flags & STUDIO_EVENTS )
@@ -8241,6 +8255,7 @@ qboolean R_StudioFillAPI( engine_studio_api_t *api, r_studio_interface_t *pDefau
 	pDefaultDraw->StudioDrawModel  = R_StudioDrawModel;
 	pDefaultDraw->StudioDrawPlayer = R_StudioDrawPlayer;
 	pDefaultDraw->StudioHasRagdollPose = NULL;
+	pDefaultDraw->StudioCaptureTrail3D = NULL;
 
 	return true;
 }
