@@ -185,16 +185,32 @@ static void Trail3D_EmitBladeSection( const TRAIL3D *trail,
 	TriColor4f( color[0], color[1], color[2], color[3] );
 	TriVertex3fv( tip );
 }
+static float Trail3D_BladeEndpointFade( float distanceFromOldest,
+	float totalLength, float fadeLength )
+{
+	float fromOldest = bound( 0.0f, distanceFromOldest / fadeLength, 1.0f );
+	float fromNewest = bound( 0.0f,
+		( totalLength - distanceFromOldest ) / fadeLength, 1.0f );
+
+	// Smoothstep removes the visible flat cross-section at either end.
+	fromOldest = fromOldest * fromOldest * ( 3.0f - 2.0f * fromOldest );
+	fromNewest = fromNewest * fromNewest * ( 3.0f - 2.0f * fromNewest );
+	return Q_min( fromOldest, fromNewest );
+}
+
 static void Trail3D_DrawBladeVertices( TRAIL3D *trail, float totalLength )
 {
 	float distanceFromOldest = 0.0f;
+	float endpointFadeLength = Q_max( 0.001f, Q_min( totalLength * 0.075f, 5.0f ) );
 
 	for( unsigned int i = 0; i < trail->count; i++ )
 	{
 		const trail3d_sample_t *sample = Trail3D_GetSample( trail, i );
 		float ratio = bound( 0.0f, 1.0f - distanceFromOldest / totalLength, 1.0f );
+		float endpointFade = Trail3D_BladeEndpointFade(
+			distanceFromOldest, totalLength, endpointFadeLength );
 		Trail3D_EmitBladeSection( trail, sample->origin, sample->tip,
-			ratio, sample->alpha );
+			ratio, sample->alpha * endpointFade );
 
 		if( i + 1 >= trail->count )
 			continue;
@@ -211,11 +227,14 @@ static void Trail3D_DrawBladeVertices( TRAIL3D *trail, float totalLength )
 					1.0f - ( distanceFromOldest + segmentLength * t ) / totalLength, 1.0f );
 				float interpolatedAlpha = sample->alpha +
 					( next->alpha - sample->alpha ) * t;
+				float sectionDistance = distanceFromOldest + segmentLength * t;
+				float endpointFade = Trail3D_BladeEndpointFade(
+					sectionDistance, totalLength, endpointFadeLength );
 				vec3_t base, tip;
 				Trail3D_BladeCatmullRom( trail, i, false, t, base );
 				Trail3D_BladeCatmullRom( trail, i, true, t, tip );
 				Trail3D_EmitBladeSection( trail, base, tip,
-					interpolatedRatio, interpolatedAlpha );
+					interpolatedRatio, interpolatedAlpha * endpointFade );
 			}
 		}
 
