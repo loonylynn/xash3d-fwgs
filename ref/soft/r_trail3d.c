@@ -218,24 +218,39 @@ static void Trail3D_DrawBladeVertices( TRAIL3D *trail, float totalLength )
 		const trail3d_sample_t *next = Trail3D_GetSample( trail, i + 1 );
 		float segmentLength = Trail3D_SampleSegmentLength( trail, sample, next );
 
-		if( Trail3D_BladeCanSmooth( trail, i ))
+		qboolean smooth = Trail3D_BladeCanSmooth( trail, i );
+		for( int subdivision = 1; subdivision <= 3; subdivision++ )
 		{
-			for( int subdivision = 1; subdivision <= 3; subdivision++ )
+			float t = (float)subdivision / 4.0f;
+			float interpolatedRatio = bound( 0.0f,
+				1.0f - ( distanceFromOldest + segmentLength * t ) / totalLength, 1.0f );
+			float interpolatedAlpha = sample->alpha +
+				( next->alpha - sample->alpha ) * t;
+			float sectionDistance = distanceFromOldest + segmentLength * t;
+			float endpointFade = Trail3D_BladeEndpointFade(
+				sectionDistance, totalLength, endpointFadeLength );
+			vec3_t base, tip;
+
+			if( smooth )
 			{
-				float t = (float)subdivision / 4.0f;
-				float interpolatedRatio = bound( 0.0f,
-					1.0f - ( distanceFromOldest + segmentLength * t ) / totalLength, 1.0f );
-				float interpolatedAlpha = sample->alpha +
-					( next->alpha - sample->alpha ) * t;
-				float sectionDistance = distanceFromOldest + segmentLength * t;
-				float endpointFade = Trail3D_BladeEndpointFade(
-					sectionDistance, totalLength, endpointFadeLength );
-				vec3_t base, tip;
 				Trail3D_BladeCatmullRom( trail, i, false, t, base );
 				Trail3D_BladeCatmullRom( trail, i, true, t, tip );
-				Trail3D_EmitBladeSection( trail, base, tip,
-					interpolatedRatio, interpolatedAlpha * endpointFade );
 			}
+			else
+			{
+				// Keep sharp turns and two-sample ribbons visible without
+				// allowing a spline to overshoot the captured blade path.
+				for( int axis = 0; axis < 3; axis++ )
+				{
+					base[axis] = sample->origin[axis] +
+						( next->origin[axis] - sample->origin[axis] ) * t;
+					tip[axis] = sample->tip[axis] +
+						( next->tip[axis] - sample->tip[axis] ) * t;
+				}
+			}
+
+			Trail3D_EmitBladeSection( trail, base, tip,
+				interpolatedRatio, interpolatedAlpha * endpointFade );
 		}
 
 		distanceFromOldest += segmentLength;
