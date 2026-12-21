@@ -17,7 +17,8 @@
 #ifndef R_STUDIOINT_H
 #define R_STUDIOINT_H
 
-#define STUDIO_INTERFACE_VERSION 3
+#define STUDIO_INTERFACE_VERSION 4
+#define STUDIO_INTERFACE_VERSION_LEGACY 3
 
 typedef struct engine_studio_api_s
 {
@@ -143,6 +144,8 @@ typedef struct r_studio_interface_s
 	int		( *StudioDrawPlayer	)( int flags, struct entity_state_s *pplayer );
 	// Return nonzero when this entity has a complete, fresh physics-ragdoll pose snapshot.
 	int		( *StudioHasRagdollPose )( int entityIndex );
+	// Capture the already-evaluated viewmodel pose when the engine uses its built-in Studio renderer.
+	void		( *StudioCaptureTrail3D )( struct cl_entity_s *entity, struct model_s *model, void *studioHeader );
 } r_studio_interface_t;
 
 // server blending
