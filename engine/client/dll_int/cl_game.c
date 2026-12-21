@@ -4071,6 +4071,17 @@ static void CL_InitStudioAPI( void )
 	{
 		clientInterfaceAccepted = clgame.dllFuncs.pfnGetStudioModelInterface(
 			STUDIO_INTERFACE_VERSION, &pStudioDraw, &gStudioAPI ) ? true : false;
+
+		// Keep Studio API v3 clients working. The v4 callback is read only
+		// when the interface explicitly reports version 4 or newer.
+		if( !clientInterfaceAccepted &&
+			STUDIO_INTERFACE_VERSION > STUDIO_INTERFACE_VERSION_LEGACY )
+		{
+			pStudioDraw = &gDefaultStudioDraw;
+			clientInterfaceAccepted = clgame.dllFuncs.pfnGetStudioModelInterface(
+				STUDIO_INTERFACE_VERSION_LEGACY, &pStudioDraw, &gStudioAPI ) ? true : false;
+		}
+
 		if( !clientInterfaceAccepted )
 			pStudioDraw = &gDefaultStudioDraw;
 	}
@@ -4080,9 +4091,11 @@ static void CL_InitStudioAPI( void )
 		pStudioDraw->StudioDrawModel && pStudioDraw->StudioDrawPlayer )
 	{
 		Con_Reportf(
-			S_NOTE "[studio API] Client interface v%d accepted; ragdoll-pose callback=%s.\n",
+			S_NOTE "[studio API] Client interface v%d accepted; ragdoll-pose callback=%s; built-in Trail3D callback=%s.\n",
 			pStudioDraw->version,
-			pStudioDraw->StudioHasRagdollPose ? "present" : "missing"
+			pStudioDraw->StudioHasRagdollPose ? "present" : "missing",
+			(pStudioDraw->version >= STUDIO_INTERFACE_VERSION &&
+			 pStudioDraw->StudioCaptureTrail3D) ? "present" : "missing"
 		);
 		if( !pStudioDraw->StudioHasRagdollPose )
 			Con_Reportf( S_WARN "[studio API] Client renderer cannot consume physics-ragdoll snapshots.\n" );
