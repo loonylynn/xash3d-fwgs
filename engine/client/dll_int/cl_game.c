@@ -1082,6 +1082,86 @@ void CL_ClearSpriteTextures( void )
 // it's a Valve default value for LoadMapSprite (probably must be power of two)
 #define MAPSPRITE_SIZE	128
 
+// Load a standalone image as one complete HUD sprite frame. Unlike
+// Mod_LoadMapSprite, this does not split large images into 128x128 tiles.
+static void Mod_LoadHudTGA( model_t *mod, const void *buffer, size_t size, qboolean *loaded )
+{
+	rgbdata_t *pix;
+	msprite_t *psprite;
+	mspriteframe_t *frame;
+	char texname[128];
+	char poolname[MAX_VA_STRING];
+	int width, height, texture;
+
+	if( loaded )
+		*loaded = false;
+
+	Q_snprintf( texname, sizeof( texname ), "#%s", mod->name );
+	Image_SetForceFlags( IL_OVERVIEW );
+	pix = FS_LoadImage( texname, buffer, size );
+	Image_ClearForceFlags();
+	if( !pix )
+		return;
+
+	width = pix->width;
+	height = pix->height;
+	if( width <= 0 || height <= 0 )
+	{
+		FS_FreeImage( pix );
+		return;
+	}
+
+	// Ensure that image alpha remains available to the normal HUD sprite blend.
+	Image_Process( &pix, width, height, IMAGE_FORCE_RGBA, 0.0f );
+	if( !pix || !pix->buffer || pix->type != PF_RGBA_32 )
+	{
+		FS_FreeImage( pix );
+		return;
+	}
+
+	Q_snprintf( texname, sizeof( texname ), "#HUD/%s", mod->name );
+	texture = GL_LoadTextureInternal( texname, pix, TF_IMAGE );
+	FS_FreeImage( pix );
+	if( texture <= 0 )
+		return;
+
+	Q_snprintf( poolname, sizeof( poolname ), "^2%s^7", mod->name );
+	mod->mempool = Mem_AllocPool( poolname );
+	psprite = Mem_Calloc( mod->mempool, sizeof( msprite_t ));
+	mod->cache.data = psprite;
+	mod->type = mod_sprite;
+	mod->numframes = 1;
+
+	psprite->type = SPR_FWD_PARALLEL_ORIENTED;
+	psprite->texFormat = SPR_NORMAL;
+	psprite->numframes = 1;
+	psprite->maxwidth = width;
+	psprite->maxheight = height;
+	psprite->facecull = SPR_CULL_NONE;
+	psprite->radius = (int)ceilf( sqrtf(
+		( width * 0.5f ) * ( width * 0.5f ) +
+		( height * 0.5f ) * ( height * 0.5f ) ) );
+
+	mod->mins[0] = mod->mins[1] = -(float)width * 0.5f;
+	mod->maxs[0] = mod->maxs[1] = (float)width * 0.5f;
+	mod->mins[2] = -(float)height * 0.5f;
+	mod->maxs[2] = (float)height * 0.5f;
+
+	psprite->frames[0].type = SPR_SINGLE;
+	frame = Mem_Calloc( mod->mempool, sizeof( mspriteframe_t ));
+	psprite->frames[0].frameptr = frame;
+	frame->width = width;
+	frame->height = height;
+	frame->up = (float)height * 0.5f;
+	frame->left = -(float)width * 0.5f;
+	frame->down = -(float)height * 0.5f;
+	frame->right = (float)width * 0.5f;
+	frame->gl_texturenum = texture;
+
+	if( loaded )
+		*loaded = true;
+}
+
 /*
 ====================
 Mod_LoadMapSprite
@@ -1246,11 +1326,14 @@ static qboolean CL_LoadHudSprite( const char *szSpriteName, model_t *m_pSprite, 
 	const qboolean isTGAImage = nameLength > 4 &&
 		!Q_stricmp( szSpriteName + nameLength - 4, ".tga" );
 
-	// Xash can expose a standalone TGA as a one-frame HUD sprite. The map-image
-	// loader preserves its RGBA alpha and gives the regular HUD sprite API a
-	// frame/texture handle, so clients can draw it with SPR_Set/SPR_DrawGeneric.
-	if( type == SPR_MAPSPRITE || isTGAImage )
+	// Map sprites retain their legacy 128x128 tiled-frame behavior.
+	// Standalone TGA HUD images instead load as one full RGBA frame, so a
+	// 512x512 reticle remains a single texture rather than being truncated
+	// to the first 128x128 tile.
+	if( type == SPR_MAPSPRITE )
 		Mod_LoadMapSprite( m_pSprite, buf, size, &loaded );
+	else if( isTGAImage )
+		Mod_LoadHudTGA( m_pSprite, buf, size, &loaded );
 	else
 	{
 		Mod_LoadSpriteModel( m_pSprite, buf, size, &loaded );
