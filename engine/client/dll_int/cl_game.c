@@ -373,40 +373,45 @@ draw hudsprite routine
 */
 static void SPR_DrawGeneric( int frame, float x, float y, float width, float height, const wrect_t *prc )
 {
-	float	s1, s2, t1, t2;
+	float s1, s2, t1, t2;
+	int sourceWidth, sourceHeight;
+	qboolean explicitSize = ( width != -1 || height != -1 );
 
-	if( width == -1 && height == -1 )
-	{
-		int	w, h;
-
-		// assume we get sizes from image
-		R_GetSpriteParms( &w, &h, NULL, frame, clgame.ds.pSprite );
-
-		width = w;
-		height = h;
-	}
+	// Texture coordinates always use the original sprite-frame dimensions.
+	// Explicit width/height are destination dimensions for pfnSPR_DrawGeneric;
+	// legacy SPR_Draw* wrappers pass -1/-1 and retain the cropped region's
+	// native dimensions.
+	R_GetSpriteParms( &sourceWidth, &sourceHeight, NULL, frame, clgame.ds.pSprite );
+	if( width == -1 )
+		width = sourceWidth;
+	if( height == -1 )
+		height = sourceHeight;
 
 	int texnum = R_GetSpriteTexture( clgame.ds.pSprite, frame );
 
 	if( prc )
 	{
-		wrect_t	rc = *prc;
+		wrect_t rc = *prc;
 
 		// Sigh! some stupid modmakers set wrong rectangles in hud.txt
-		if( rc.left <= 0 || rc.left >= width ) rc.left = 0;
-		if( rc.top <= 0 || rc.top >= height ) rc.top = 0;
-		if( rc.right <= 0 || rc.right > width ) rc.right = width;
-		if( rc.bottom <= 0 || rc.bottom > height ) rc.bottom = height;
+		if( rc.left <= 0 || rc.left >= sourceWidth ) rc.left = 0;
+		if( rc.top <= 0 || rc.top >= sourceHeight ) rc.top = 0;
+		if( rc.right <= 0 || rc.right > sourceWidth ) rc.right = sourceWidth;
+		if( rc.bottom <= 0 || rc.bottom > sourceHeight ) rc.bottom = sourceHeight;
 
 		s1 = rc.left;
 		t1 = rc.top;
 		s2 = rc.right;
 		t2 = rc.bottom;
 
-		// calc user-defined rectangle
-		SPR_AdjustTexCoords( texnum, width, height, &s1, &t1, &s2, &t2 );
-		width = rc.right - rc.left;
-		height = rc.bottom - rc.top;
+		// calc user-defined rectangle against the source frame, not the
+		// requested on-screen dimensions.
+		SPR_AdjustTexCoords( texnum, sourceWidth, sourceHeight, &s1, &t1, &s2, &t2 );
+		if( !explicitSize )
+		{
+			width = rc.right - rc.left;
+			height = rc.bottom - rc.top;
+		}
 	}
 	else
 	{
