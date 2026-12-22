@@ -1124,7 +1124,11 @@ static void Mod_LoadHudTGA( model_t *mod, const void *buffer, size_t size, qbool
 	}
 
 	Q_snprintf( texname, sizeof( texname ), "#HUD/%s", mod->name );
-	texture = GL_LoadTextureInternal( texname, pix, TF_IMAGE );
+	// Unlike generic HUD images, this shared reticle is routinely minified
+	// from 512x512 to roughly 40x40. Generate a mip chain so its thin strokes
+	// receive proper area filtering at native HUD size. TF_CLAMP keeps edge
+	// sampling contained without TF_IMAGE's explicit TF_NOMIPMAP flag.
+	texture = GL_LoadTextureInternal( texname, pix, TF_CLAMP );
 	FS_FreeImage( pix );
 	if( texture <= 0 )
 		return;
