@@ -1113,7 +1113,11 @@ static void Mod_LoadHudTGA( model_t *mod, const void *buffer, size_t size, qbool
 
 	// Ensure that image alpha remains available to the normal HUD sprite blend.
 	Image_Process( &pix, width, height, IMAGE_FORCE_RGBA, 0.0f );
-	if( !pix || !pix->buffer || pix->type != PF_RGBA_32 )
+	if( !pix )
+		return;
+
+	// A transparent HUD reticle must carry a real source alpha channel.
+	if( !pix->buffer || pix->type != PF_RGBA_32 || !( pix->flags & IMAGE_HAS_ALPHA ) )
 	{
 		FS_FreeImage( pix );
 		return;
