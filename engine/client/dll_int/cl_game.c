@@ -3034,11 +3034,13 @@ pfnSPR_DrawGeneric
 */
 static void GAME_EXPORT pfnSPR_DrawGeneric( int frame, int x, int y, const wrect_t *prc, int blendsrc, int blenddst, int width, int height )
 {
-#if 0 // REFTODO:
-	pglEnable( GL_BLEND );
-	pglBlendFunc( blendsrc, blenddst ); // g-cont. are params is valid?
-#endif
+	// This extended entry point is used for scaled HUD sprites. Unlike the
+	// legacy SPR_Draw* wrappers, callers provide destination dimensions, but
+	// they still need the normal alpha-tested HUD sprite render mode. TriAPI's
+	// RenderMode only affects TriAPI primitives and does not set this 2D path.
+	ref.dllFuncs.GL_SetRenderMode( kRenderTransColor );
 	SPR_DrawGeneric( frame, x, y, width, height, prc );
+	ref.dllFuncs.GL_SetRenderMode( kRenderNormal );
 }
 
 /*
