@@ -338,20 +338,20 @@ void SPR_AdjustSize( float *x, float *y, float *w, float *h )
 	*h *= yscale;
 }
 
-static void SPR_AdjustTexCoords( int texnum, float width, float height, float *s1, float *t1, float *s2, float *t2 )
+static void SPR_AdjustTexCoords( int texnum, float width, float height, qboolean scaledWidth, qboolean scaledHeight, float *s1, float *t1, float *s2, float *t2 )
 {
 	const qboolean filtering = REF_GET_PARM( PARM_TEX_FILTERING, texnum );
 	const int xremainder = refState.width % clgame.scrInfo.iWidth;
 	const int yremainder = refState.height % clgame.scrInfo.iHeight;
 
-	if(( filtering || xremainder ) && refState.width != clgame.scrInfo.iWidth )
+	if((( filtering || xremainder ) && refState.width != clgame.scrInfo.iWidth ) || ( filtering && scaledWidth ))
 	{
 		// align to texel if scaling
 		*s1 += 0.5f;
 		*s2 -= 0.5f;
 	}
 
-	if(( filtering || yremainder ) && refState.height != clgame.scrInfo.iHeight )
+	if((( filtering || yremainder ) && refState.height != clgame.scrInfo.iHeight ) || ( filtering && scaledHeight ))
 	{
 		// align to texel if scaling
 		*t1 += 0.5f;
@@ -406,7 +406,9 @@ static void SPR_DrawGeneric( int frame, float x, float y, float width, float hei
 
 		// calc user-defined rectangle against the source frame, not the
 		// requested on-screen dimensions.
-		SPR_AdjustTexCoords( texnum, sourceWidth, sourceHeight, &s1, &t1, &s2, &t2 );
+		const qboolean scaledWidth = explicitSize && width != ( rc.right - rc.left );
+		const qboolean scaledHeight = explicitSize && height != ( rc.bottom - rc.top );
+		SPR_AdjustTexCoords( texnum, sourceWidth, sourceHeight, scaledWidth, scaledHeight, &s1, &t1, &s2, &t2 );
 		if( !explicitSize )
 		{
 			width = rc.right - rc.left;
