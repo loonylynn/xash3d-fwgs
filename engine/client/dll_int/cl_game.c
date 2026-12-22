@@ -1242,7 +1242,14 @@ static qboolean CL_LoadHudSprite( const char *szSpriteName, model_t *m_pSprite, 
 	if( buf == NULL )
 		return false;
 
-	if( type == SPR_MAPSPRITE )
+	const size_t nameLength = Q_strlen( szSpriteName );
+	const qboolean isTGAImage = nameLength > 4 &&
+		!Q_stricmp( szSpriteName + nameLength - 4, ".tga" );
+
+	// Xash can expose a standalone TGA as a one-frame HUD sprite. The map-image
+	// loader preserves its RGBA alpha and gives the regular HUD sprite API a
+	// frame/texture handle, so clients can draw it with SPR_Set/SPR_DrawGeneric.
+	if( type == SPR_MAPSPRITE || isTGAImage )
 		Mod_LoadMapSprite( m_pSprite, buf, size, &loaded );
 	else
 	{
