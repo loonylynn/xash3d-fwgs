@@ -338,20 +338,20 @@ void SPR_AdjustSize( float *x, float *y, float *w, float *h )
 	*h *= yscale;
 }
 
-static void SPR_AdjustTexCoords( int texnum, float width, float height, float *s1, float *t1, float *s2, float *t2 )
+static void SPR_AdjustTexCoords( int texnum, float width, float height, qboolean scaledWidth, qboolean scaledHeight, float *s1, float *t1, float *s2, float *t2 )
 {
 	const qboolean filtering = REF_GET_PARM( PARM_TEX_FILTERING, texnum );
 	const int xremainder = refState.width % clgame.scrInfo.iWidth;
 	const int yremainder = refState.height % clgame.scrInfo.iHeight;
 
-	if(( filtering || xremainder ) && refState.width != clgame.scrInfo.iWidth )
+	if((( filtering || xremainder ) && refState.width != clgame.scrInfo.iWidth ) || ( filtering && scaledWidth ))
 	{
 		// align to texel if scaling
 		*s1 += 0.5f;
 		*s2 -= 0.5f;
 	}
 
-	if(( filtering || yremainder ) && refState.height != clgame.scrInfo.iHeight )
+	if((( filtering || yremainder ) && refState.height != clgame.scrInfo.iHeight ) || ( filtering && scaledHeight ))
 	{
 		// align to texel if scaling
 		*t1 += 0.5f;
@@ -373,40 +373,47 @@ draw hudsprite routine
 */
 static void SPR_DrawGeneric( int frame, float x, float y, float width, float height, const wrect_t *prc )
 {
-	float	s1, s2, t1, t2;
+	float s1, s2, t1, t2;
+	int sourceWidth, sourceHeight;
+	qboolean explicitSize = ( width != -1 || height != -1 );
 
-	if( width == -1 && height == -1 )
-	{
-		int	w, h;
-
-		// assume we get sizes from image
-		R_GetSpriteParms( &w, &h, NULL, frame, clgame.ds.pSprite );
-
-		width = w;
-		height = h;
-	}
+	// Texture coordinates always use the original sprite-frame dimensions.
+	// Explicit width/height are destination dimensions for pfnSPR_DrawGeneric;
+	// legacy SPR_Draw* wrappers pass -1/-1 and retain the cropped region's
+	// native dimensions.
+	R_GetSpriteParms( &sourceWidth, &sourceHeight, NULL, frame, clgame.ds.pSprite );
+	if( width == -1 )
+		width = sourceWidth;
+	if( height == -1 )
+		height = sourceHeight;
 
 	int texnum = R_GetSpriteTexture( clgame.ds.pSprite, frame );
 
 	if( prc )
 	{
-		wrect_t	rc = *prc;
+		wrect_t rc = *prc;
 
 		// Sigh! some stupid modmakers set wrong rectangles in hud.txt
-		if( rc.left <= 0 || rc.left >= width ) rc.left = 0;
-		if( rc.top <= 0 || rc.top >= height ) rc.top = 0;
-		if( rc.right <= 0 || rc.right > width ) rc.right = width;
-		if( rc.bottom <= 0 || rc.bottom > height ) rc.bottom = height;
+		if( rc.left <= 0 || rc.left >= sourceWidth ) rc.left = 0;
+		if( rc.top <= 0 || rc.top >= sourceHeight ) rc.top = 0;
+		if( rc.right <= 0 || rc.right > sourceWidth ) rc.right = sourceWidth;
+		if( rc.bottom <= 0 || rc.bottom > sourceHeight ) rc.bottom = sourceHeight;
 
 		s1 = rc.left;
 		t1 = rc.top;
 		s2 = rc.right;
 		t2 = rc.bottom;
 
-		// calc user-defined rectangle
-		SPR_AdjustTexCoords( texnum, width, height, &s1, &t1, &s2, &t2 );
-		width = rc.right - rc.left;
-		height = rc.bottom - rc.top;
+		// calc user-defined rectangle against the source frame, not the
+		// requested on-screen dimensions.
+		const qboolean scaledWidth = explicitSize && width != ( rc.right - rc.left );
+		const qboolean scaledHeight = explicitSize && height != ( rc.bottom - rc.top );
+		SPR_AdjustTexCoords( texnum, sourceWidth, sourceHeight, scaledWidth, scaledHeight, &s1, &t1, &s2, &t2 );
+		if( !explicitSize )
+		{
+			width = rc.right - rc.left;
+			height = rc.bottom - rc.top;
+		}
 	}
 	else
 	{
@@ -1075,6 +1082,94 @@ void CL_ClearSpriteTextures( void )
 // it's a Valve default value for LoadMapSprite (probably must be power of two)
 #define MAPSPRITE_SIZE	128
 
+// Load a standalone image as one complete HUD sprite frame. Unlike
+// Mod_LoadMapSprite, this does not split large images into 128x128 tiles.
+static void Mod_LoadHudTGA( model_t *mod, const void *buffer, size_t size, qboolean *loaded )
+{
+	rgbdata_t *pix;
+	msprite_t *psprite;
+	mspriteframe_t *frame;
+	char texname[128];
+	char poolname[MAX_VA_STRING];
+	int width, height, texture;
+
+	if( loaded )
+		*loaded = false;
+
+	Q_snprintf( texname, sizeof( texname ), "#%s", mod->name );
+	Image_SetForceFlags( IL_OVERVIEW );
+	pix = FS_LoadImage( texname, buffer, size );
+	Image_ClearForceFlags();
+	if( !pix )
+		return;
+
+	width = pix->width;
+	height = pix->height;
+	if( width <= 0 || height <= 0 )
+	{
+		FS_FreeImage( pix );
+		return;
+	}
+
+	// Ensure that image alpha remains available to the normal HUD sprite blend.
+	Image_Process( &pix, width, height, IMAGE_FORCE_RGBA, 0.0f );
+	if( !pix )
+		return;
+
+	// A transparent HUD reticle must carry a real source alpha channel.
+	if( !pix->buffer || pix->type != PF_RGBA_32 || !( pix->flags & IMAGE_HAS_ALPHA ) )
+	{
+		FS_FreeImage( pix );
+		return;
+	}
+
+	Q_snprintf( texname, sizeof( texname ), "#HUD/%s", mod->name );
+	// Unlike generic HUD images, this shared reticle is routinely minified
+	// from 512x512 to roughly 40x40. Generate a mip chain so its thin strokes
+	// receive proper area filtering at native HUD size. TF_CLAMP keeps edge
+	// sampling contained without TF_IMAGE's explicit TF_NOMIPMAP flag.
+	texture = GL_LoadTextureInternal( texname, pix, TF_CLAMP );
+	FS_FreeImage( pix );
+	if( texture <= 0 )
+		return;
+
+	Q_snprintf( poolname, sizeof( poolname ), "^2%s^7", mod->name );
+	mod->mempool = Mem_AllocPool( poolname );
+	psprite = Mem_Calloc( mod->mempool, sizeof( msprite_t ));
+	mod->cache.data = psprite;
+	mod->type = mod_sprite;
+	mod->numframes = 1;
+
+	psprite->type = SPR_FWD_PARALLEL_ORIENTED;
+	psprite->texFormat = SPR_NORMAL;
+	psprite->numframes = 1;
+	psprite->maxwidth = width;
+	psprite->maxheight = height;
+	psprite->facecull = SPR_CULL_NONE;
+	psprite->radius = (int)ceilf( sqrtf(
+		( width * 0.5f ) * ( width * 0.5f ) +
+		( height * 0.5f ) * ( height * 0.5f ) ) );
+
+	mod->mins[0] = mod->mins[1] = -(float)width * 0.5f;
+	mod->maxs[0] = mod->maxs[1] = (float)width * 0.5f;
+	mod->mins[2] = -(float)height * 0.5f;
+	mod->maxs[2] = (float)height * 0.5f;
+
+	psprite->frames[0].type = SPR_SINGLE;
+	frame = Mem_Calloc( mod->mempool, sizeof( mspriteframe_t ));
+	psprite->frames[0].frameptr = frame;
+	frame->width = width;
+	frame->height = height;
+	frame->up = (float)height * 0.5f;
+	frame->left = -(float)width * 0.5f;
+	frame->down = -(float)height * 0.5f;
+	frame->right = (float)width * 0.5f;
+	frame->gl_texturenum = texture;
+
+	if( loaded )
+		*loaded = true;
+}
+
 /*
 ====================
 Mod_LoadMapSprite
@@ -1235,8 +1330,18 @@ static qboolean CL_LoadHudSprite( const char *szSpriteName, model_t *m_pSprite, 
 	if( buf == NULL )
 		return false;
 
+	const size_t nameLength = Q_strlen( szSpriteName );
+	const qboolean isTGAImage = nameLength > 4 &&
+		!Q_stricmp( szSpriteName + nameLength - 4, ".tga" );
+
+	// Map sprites retain their legacy 128x128 tiled-frame behavior.
+	// Standalone TGA HUD images instead load as one full RGBA frame, so a
+	// 512x512 reticle remains a single texture rather than being truncated
+	// to the first 128x128 tile.
 	if( type == SPR_MAPSPRITE )
 		Mod_LoadMapSprite( m_pSprite, buf, size, &loaded );
+	else if( isTGAImage )
+		Mod_LoadHudTGA( m_pSprite, buf, size, &loaded );
 	else
 	{
 		Mod_LoadSpriteModel( m_pSprite, buf, size, &loaded );
@@ -3029,11 +3134,13 @@ pfnSPR_DrawGeneric
 */
 static void GAME_EXPORT pfnSPR_DrawGeneric( int frame, int x, int y, const wrect_t *prc, int blendsrc, int blenddst, int width, int height )
 {
-#if 0 // REFTODO:
-	pglEnable( GL_BLEND );
-	pglBlendFunc( blendsrc, blenddst ); // g-cont. are params is valid?
-#endif
+	// This extended entry point is used for scaled HUD sprites. Unlike the
+	// legacy SPR_Draw* wrappers, callers provide destination dimensions, but
+	// they still need the normal alpha-tested HUD sprite render mode. TriAPI's
+	// RenderMode only affects TriAPI primitives and does not set this 2D path.
+	ref.dllFuncs.GL_SetRenderMode( kRenderTransColor );
 	SPR_DrawGeneric( frame, x, y, width, height, prc );
+	ref.dllFuncs.GL_SetRenderMode( kRenderNormal );
 }
 
 /*
