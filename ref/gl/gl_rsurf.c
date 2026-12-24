@@ -953,7 +953,7 @@ EmitWaterPolys
 Does a water warp on the pre-fragmented glpoly_t chain
 =============
 */
-static void EmitWaterPolys( msurface_t *warp, qboolean reverse, qboolean ripples )
+static void EmitWaterPolys( msurface_t *warp, qboolean reverse, qboolean ripples, qboolean shaderMode )
 {
 	float	waveHeight;
 
@@ -988,7 +988,7 @@ static void EmitWaterPolys( msurface_t *warp, qboolean reverse, qboolean ripples
 			float nv;
 			float s, t;
 
-			if( waveHeight )
+			if( !shaderMode && waveHeight )
 			{
 				nv = r_turbsin[(int)(gp_cl->time * 160.0f + v[1] + v[0]) & 255] + 8.0f;
 				nv = (r_turbsin[(int)(v[0] * 5.0f + gp_cl->time * 171.0f - v[1]) & 255] + 8.0f ) * 0.8f + nv;
@@ -999,7 +999,12 @@ static void EmitWaterPolys( msurface_t *warp, qboolean reverse, qboolean ripples
 			float os = v[3];
 			float ot = v[4];
 
-			if( !ripples )
+			if( shaderMode )
+			{
+				s = os;
+				t = ot;
+			}
+			else if( !ripples )
 			{
 				s = os + r_turbsin[(int)((ot * 0.125f + gp_cl->time) * TURBSCALE) & 255];
 				t = ot + r_turbsin[(int)((os * 0.125f + gp_cl->time) * TURBSCALE) & 255];
@@ -1533,7 +1538,7 @@ static void R_RenderBrushPoly( msurface_t *fa, int cull_type )
 	if( FBitSet( fa->flags, SURF_DRAWTURB ))
 	{
 		// warp texture
-		EmitWaterPolys( fa, cull_type == CULL_BACKSIDE, R_UploadRipples( t ));
+		EmitWaterPolys( fa, cull_type == CULL_BACKSIDE, R_UploadRipples( t ), false );
 
 		// add lightmaps if requested
 		if( Mod_HaveLightmappedWater( ))
@@ -1688,12 +1693,24 @@ void R_DrawWaterSurfaces( void )
 	// go back to the world matrix
 	R_LoadIdentity();
 
-	pglEnable( GL_BLEND );
-	pglDepthMask( GL_FALSE );
-	pglDisable( GL_ALPHA_TEST );
-	pglBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
-	pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
-	pglColor4f( 1.0f, 1.0f, 1.0f, gp_movevars->wateralpha );
+	qboolean shaderMode = R_BeginWaterShader( gp_movevars->wateralpha * r_water_opacity.value );
+	if( shaderMode )
+	{
+		pglDisable( GL_BLEND );
+		pglDepthMask( GL_FALSE );
+		pglDisable( GL_ALPHA_TEST );
+		pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
+		pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	}
+	else
+	{
+		pglEnable( GL_BLEND );
+		pglDepthMask( GL_FALSE );
+		pglDisable( GL_ALPHA_TEST );
+		pglBlendFunc( GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA );
+		pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
+		pglColor4f( 1.0f, 1.0f, 1.0f, gp_movevars->wateralpha );
+	}
 
 	for( int i = draw_wateralpha.first; i <= draw_wateralpha.last; i++ )
 	{
@@ -1706,9 +1723,13 @@ void R_DrawWaterSurfaces( void )
 		if( !FBitSet( s->flags, SURF_DRAWTURB ))
 			continue;
 
+		if( shaderMode )
+			GL_Bind( XASH_TEXTURE0, t->gl_texturenum );
+		qboolean rippleTexture = shaderMode ? false : R_UploadRipples( t );
+
 		for( ; s; s = s->texturechain )
 		{
-			EmitWaterPolys( s, false, R_UploadRipples( t ));
+			EmitWaterPolys( s, false, rippleTexture, shaderMode );
 
 			if( Mod_HaveLightmappedWater( ))
 				R_RenderLightmapForSurface( s );
@@ -1716,6 +1737,8 @@ void R_DrawWaterSurfaces( void )
 
 		t->texturechain = NULL;
 	}
+
+	R_EndWaterShader();
 
 // litwater: not sure if needed
 	GL_ResetFogColor();

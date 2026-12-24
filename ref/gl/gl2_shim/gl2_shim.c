@@ -62,6 +62,8 @@ enum gl2wrap_flag_e
 	GL2_FLAG_SUN_SHAFTS,			// 1024
 	GL2_FLAG_HDR,				// 2048
 	GL2_FLAG_POSTFX_COMBINE,		// 4096
+	GL2_FLAG_WATER,
+	GL2_FLAG_WATER_SKY,
 	GL2_FLAG_MAX
 };
 
@@ -109,6 +111,12 @@ typedef struct
 	GLint uHDRAdaptDark, uHDRAdaptBright, uHDRAdaptation;
 	GLint uPostFXHistory, uPostFXBloom;
 	GLint uPostFXBloomIntensity, uPostFXHistoryStrength;
+	GLint uWaterNormal, uWaterScene, uWaterDepth;
+	GLint uWaterSceneViewport, uWaterSceneTexel, uWaterDepthParams;
+	GLint uWaterCameraPosition, uWaterTime, uWaterOpacity;
+	GLint uWaterNormalScale, uWaterRefraction, uWaterReflection;
+	GLint uWaterAbsorption, uWaterHasDepth;
+	GLint uWaterSky[6];
 	GLint ufog;
 	GLint ufogparams;
 	GLint uMVP;
@@ -140,6 +148,25 @@ static struct
 	GLfloat color[4];
 	GLfloat fog[4]; // color + density
 	GLfloat fog_params[4]; // start, end, max density, mode (legacy/axial/radial)
+	qboolean water;
+	qboolean waterSky;
+	GLint waterPreviousTMU;
+	GLfloat waterSceneViewport[4];
+	GLfloat waterSceneTexel[2];
+	GLfloat waterDepthParams[2];
+	GLfloat waterCameraPosition[3];
+	GLfloat waterTime;
+	GLfloat waterOpacity;
+	GLfloat waterNormalScale;
+	GLfloat waterRefraction;
+	GLfloat waterReflection;
+	GLfloat waterAbsorption;
+	GLfloat waterHasDepth;
+	GLint waterPreviousBinding[10];
+	GLint waterPreviousTexture[10];
+	GLint waterPreviousTextureIndex[10];
+	GLint waterPreviousTarget[10];
+	qboolean waterBindingSaved[10];
 	GLfloat alpharef;
 	qboolean film_grain;
 	GLfloat film_grain_strength;
@@ -253,6 +280,8 @@ static const char *gl2wrap_flag_name[GL2_FLAG_MAX] =
 	"FEAT_SUN_SHAFTS",
 	"FEAT_HDR",
 	"FEAT_POSTFX_COMBINE",
+	"FEAT_WATER",
+	"FEAT_WATER_SKY",
 };
 
 static const char *gl2wrap_attr_name[GL2_ATTR_MAX] =
@@ -509,6 +538,26 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	prog->uPostFXBloom = pglGetUniformLocationARB( glprog, "uPostFXBloom" );
 	prog->uPostFXBloomIntensity = pglGetUniformLocationARB( glprog, "uPostFXBloomIntensity" );
 	prog->uPostFXHistoryStrength = pglGetUniformLocationARB( glprog, "uPostFXHistoryStrength" );
+	prog->uWaterNormal = pglGetUniformLocationARB( glprog, "uWaterNormal" );
+	prog->uWaterScene = pglGetUniformLocationARB( glprog, "uWaterScene" );
+	prog->uWaterDepth = pglGetUniformLocationARB( glprog, "uWaterDepth" );
+	prog->uWaterSceneViewport = pglGetUniformLocationARB( glprog, "uWaterSceneViewport" );
+	prog->uWaterSceneTexel = pglGetUniformLocationARB( glprog, "uWaterSceneTexel" );
+	prog->uWaterDepthParams = pglGetUniformLocationARB( glprog, "uWaterDepthParams" );
+	prog->uWaterCameraPosition = pglGetUniformLocationARB( glprog, "uWaterCameraPosition" );
+	prog->uWaterTime = pglGetUniformLocationARB( glprog, "uWaterTime" );
+	prog->uWaterOpacity = pglGetUniformLocationARB( glprog, "uWaterOpacity" );
+	prog->uWaterNormalScale = pglGetUniformLocationARB( glprog, "uWaterNormalScale" );
+	prog->uWaterRefraction = pglGetUniformLocationARB( glprog, "uWaterRefraction" );
+	prog->uWaterReflection = pglGetUniformLocationARB( glprog, "uWaterReflection" );
+	prog->uWaterAbsorption = pglGetUniformLocationARB( glprog, "uWaterAbsorption" );
+	prog->uWaterHasDepth = pglGetUniformLocationARB( glprog, "uWaterHasDepth" );
+	for( i = 0; i < 6; i++ )
+	{
+		char uniformName[32];
+		Q_snprintf( uniformName, sizeof( uniformName ), "uWaterSky%d", i );
+		prog->uWaterSky[i] = pglGetUniformLocationARB( glprog, uniformName );
+	}
 	prog->ufog   = pglGetUniformLocationARB( glprog, "uFog" );
 	prog->ufogparams = pglGetUniformLocationARB( glprog, "uFogParams" );
 	prog->uMVP   = pglGetUniformLocationARB( glprog, "uMVP" );
@@ -554,6 +603,18 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	{
 		if( prog->uPostFXHistory >= 0 ) pglUniform1iARB( prog->uPostFXHistory, 1 );
 		if( prog->uPostFXBloom >= 0 ) pglUniform1iARB( prog->uPostFXBloom, 2 );
+	}
+	if( FBitSet( prog->flags, BIT( GL2_FLAG_WATER )))
+	{
+		if( prog->uWaterNormal >= 0 ) pglUniform1iARB( prog->uWaterNormal, 1 );
+		if( prog->uWaterScene >= 0 ) pglUniform1iARB( prog->uWaterScene, 2 );
+		if( prog->uWaterDepth >= 0 ) pglUniform1iARB( prog->uWaterDepth, 3 );
+	}
+	if( FBitSet( prog->flags, BIT( GL2_FLAG_WATER_SKY )))
+	{
+		for( i = 0; i < 6; i++ )
+			if( prog->uWaterSky[i] >= 0 )
+				pglUniform1iARB( prog->uWaterSky[i], 4 + i );
 	}
 	if( gl2wrap.cur_prog )
 		pglUseProgramObjectARB( gl2wrap.cur_prog->glprog );
@@ -713,6 +774,20 @@ static gl2wrap_prog_t *GL2_SetProg( const GLuint flags )
 			if( prog->uHDRAdaptDark >= 0 ) pglUniform1fARB( prog->uHDRAdaptDark, gl2wrap.hdr_adapt_dark );
 			if( prog->uHDRAdaptBright >= 0 ) pglUniform1fARB( prog->uHDRAdaptBright, gl2wrap.hdr_adapt_bright );
 			if( prog->uHDRAdaptation >= 0 ) pglUniform1fARB( prog->uHDRAdaptation, gl2wrap.hdr_adaptation );
+		} 
+		if( FBitSet( prog->flags, BIT( GL2_FLAG_WATER )))
+		{
+			if( prog->uWaterSceneViewport >= 0 ) pglUniform4fvARB( prog->uWaterSceneViewport, 1, gl2wrap.waterSceneViewport );
+			if( prog->uWaterSceneTexel >= 0 ) pglUniform2fvARB( prog->uWaterSceneTexel, 1, gl2wrap.waterSceneTexel );
+			if( prog->uWaterDepthParams >= 0 ) pglUniform2fvARB( prog->uWaterDepthParams, 1, gl2wrap.waterDepthParams );
+			if( prog->uWaterCameraPosition >= 0 ) pglUniform3fvARB( prog->uWaterCameraPosition, 1, gl2wrap.waterCameraPosition );
+			if( prog->uWaterTime >= 0 ) pglUniform1fARB( prog->uWaterTime, gl2wrap.waterTime );
+			if( prog->uWaterOpacity >= 0 ) pglUniform1fARB( prog->uWaterOpacity, gl2wrap.waterOpacity );
+			if( prog->uWaterNormalScale >= 0 ) pglUniform1fARB( prog->uWaterNormalScale, gl2wrap.waterNormalScale );
+			if( prog->uWaterRefraction >= 0 ) pglUniform1fARB( prog->uWaterRefraction, gl2wrap.waterRefraction );
+			if( prog->uWaterReflection >= 0 ) pglUniform1fARB( prog->uWaterReflection, gl2wrap.waterReflection );
+			if( prog->uWaterAbsorption >= 0 ) pglUniform1fARB( prog->uWaterAbsorption, gl2wrap.waterAbsorption );
+			if( prog->uWaterHasDepth >= 0 ) pglUniform1fARB( prog->uWaterHasDepth, gl2wrap.waterHasDepth );
 		}
 
 		GL2_UpdateMVP( prog );
@@ -1190,14 +1265,27 @@ static void GL2_FlushPrims( void )
 		SetBits( flags, BIT( GL2_FLAG_ALPHA_TEST ));
 	if( gl2wrap_state.fog )
 		SetBits( flags, BIT( GL2_FLAG_FOG ));
-	if( gl2wrap.shadow_map )
-		SetBits( flags, BIT( GL2_FLAG_SHADOW_MAP ));
-	if( gl2wrap.sun_shafts )
-		SetBits( flags, BIT( GL2_FLAG_SUN_SHAFTS ));
-	if( gl2wrap.hdr )
-		SetBits( flags, BIT( GL2_FLAG_HDR ));
-	if( gl2wrap.postfx_combine )
-		SetBits( flags, BIT( GL2_FLAG_POSTFX_COMBINE ));
+	if( gl2wrap.water )
+	{
+		flags &= ~( BIT( GL2_FLAG_FILM_GRAIN ) | BIT( GL2_FLAG_BLOOM ) |
+			BIT( GL2_FLAG_SHADOW_MAP ) | BIT( GL2_FLAG_SUN_SHAFTS ) |
+			BIT( GL2_FLAG_HDR ) | BIT( GL2_FLAG_POSTFX_COMBINE ));
+		SetBits( flags, BIT( GL2_FLAG_WATER ) | BIT( GL2_ATTR_POS ) |
+			BIT( GL2_ATTR_COLOR ) | BIT( GL2_ATTR_TEXCOORD0 ));
+		if( gl2wrap.waterSky )
+			SetBits( flags, BIT( GL2_FLAG_WATER_SKY ));
+	}
+	else
+	{
+		if( gl2wrap.shadow_map )
+			SetBits( flags, BIT( GL2_FLAG_SHADOW_MAP ));
+		if( gl2wrap.sun_shafts )
+			SetBits( flags, BIT( GL2_FLAG_SUN_SHAFTS ));
+		if( gl2wrap.hdr )
+			SetBits( flags, BIT( GL2_FLAG_HDR ));
+		if( gl2wrap.postfx_combine )
+			SetBits( flags, BIT( GL2_FLAG_POSTFX_COMBINE ));
+	}
 
 	// disable all vertex attrib pointers
 	if( !gl2wrap_config.vao_mandatory )
@@ -1320,6 +1408,117 @@ leave_label:
 #endif
 }
 
+
+/*
+================
+GL2_SetWaterEffect
+
+Bind PrimeXT-style water inputs for subsequent water polygons.
+================
+*/
+static void GL2_WaterRestoreBindings( void )
+{
+	for( int unit = 1; unit < 10; unit++ )
+	{
+		if( !gl2wrap.waterBindingSaved[unit] )
+			continue;
+		GL_SelectTexture( XASH_TEXTURE0 + unit );
+		pglBindTexture( GL_TEXTURE_2D, gl2wrap.waterPreviousBinding[unit] );
+		glState.currentTextures[unit] = gl2wrap.waterPreviousTexture[unit];
+		glState.currentTexturesIndex[unit] = gl2wrap.waterPreviousTextureIndex[unit];
+		glState.currentTextureTargets[unit] = gl2wrap.waterPreviousTarget[unit];
+		gl2wrap.waterBindingSaved[unit] = false;
+	}
+	GL_SelectTexture( XASH_TEXTURE0 + gl2wrap.waterPreviousTMU );
+}
+
+static void GL2_WaterBindTexture( int unit, GLuint texture )
+{
+	GL_SelectTexture( XASH_TEXTURE0 + unit );
+	pglGetIntegerv( GL_TEXTURE_BINDING_2D, &gl2wrap.waterPreviousBinding[unit] );
+	gl2wrap.waterPreviousTexture[unit] = glState.currentTextures[unit];
+	gl2wrap.waterPreviousTextureIndex[unit] = glState.currentTexturesIndex[unit];
+	gl2wrap.waterPreviousTarget[unit] = glState.currentTextureTargets[unit];
+	gl2wrap.waterBindingSaved[unit] = true;
+	pglBindTexture( GL_TEXTURE_2D, texture );
+	glState.currentTextures[unit] = 0;
+	glState.currentTexturesIndex[unit] = 0;
+	glState.currentTextureTargets[unit] = GL_TEXTURE_2D;
+}
+
+qboolean GL2_SetWaterEffect( qboolean enabled, GLuint normalTexture, GLuint sceneTexture,
+	GLuint depthTexture, const GLuint skyTextures[6], const float sceneViewport[4],
+	const float sceneTexel[2], const float depthParams[2], const float cameraPosition[3],
+	float time, float opacity, float normalScale, float refraction, float reflection,
+	float absorption, qboolean hasDepth )
+{
+	if( !gl2wrap_init )
+		return false;
+	GL2_FlushPrims();
+
+	if( !enabled )
+	{
+		gl2wrap.water = false;
+		gl2wrap.waterSky = false;
+		GL2_WaterRestoreBindings();
+		return true;
+	}
+	if( glConfig.max_teximage_units < 4 || !normalTexture || !sceneTexture ||
+		!sceneViewport || !sceneTexel || !depthParams || !cameraPosition )
+		return false;
+
+	qboolean haveSky = skyTextures != NULL && glConfig.max_teximage_units >= 10;
+	if( haveSky )
+		for( int i = 0; i < 6; i++ )
+			if( !skyTextures[i] )
+				haveSky = false;
+
+	GLuint flags = BIT( GL2_ATTR_POS ) | BIT( GL2_ATTR_COLOR ) |
+		BIT( GL2_ATTR_TEXCOORD0 ) | BIT( GL2_FLAG_WATER );
+	if( haveSky )
+		SetBits( flags, BIT( GL2_FLAG_WATER_SKY ));
+	if( !GL2_GetProg( flags ))
+	{
+		if( !haveSky )
+			return false;
+		haveSky = false;
+		flags &= ~BIT( GL2_FLAG_WATER_SKY );
+		if( !GL2_GetProg( flags ))
+			return false;
+	}
+
+	if( gl2wrap.water )
+	{
+		gl2wrap.water = false;
+		gl2wrap.waterSky = false;
+		GL2_WaterRestoreBindings();
+	}
+	gl2wrap.waterPreviousTMU = glState.activeTMU;
+	GL2_WaterBindTexture( 1, normalTexture );
+	GL2_WaterBindTexture( 2, sceneTexture );
+	if( hasDepth && depthTexture )
+		GL2_WaterBindTexture( 3, depthTexture );
+	if( haveSky )
+		for( int i = 0; i < 6; i++ )
+			GL2_WaterBindTexture( 4 + i, skyTextures[i] );
+	GL_SelectTexture( XASH_TEXTURE0 + gl2wrap.waterPreviousTMU );
+
+	memcpy( gl2wrap.waterSceneViewport, sceneViewport, sizeof( gl2wrap.waterSceneViewport ));
+	memcpy( gl2wrap.waterSceneTexel, sceneTexel, sizeof( gl2wrap.waterSceneTexel ));
+	memcpy( gl2wrap.waterDepthParams, depthParams, sizeof( gl2wrap.waterDepthParams ));
+	memcpy( gl2wrap.waterCameraPosition, cameraPosition, sizeof( gl2wrap.waterCameraPosition ));
+	gl2wrap.waterTime = time;
+	gl2wrap.waterOpacity = bound( 0.0f, opacity, 1.0f );
+	gl2wrap.waterNormalScale = bound( 0.0f, normalScale, 2.0f );
+	gl2wrap.waterRefraction = bound( 0.0f, refraction, 16.0f );
+	gl2wrap.waterReflection = bound( 0.0f, reflection, 1.0f );
+	gl2wrap.waterAbsorption = bound( 0.0f, absorption, 0.01f );
+	gl2wrap.waterHasDepth = hasDepth && depthTexture ? 1.0f : 0.0f;
+	gl2wrap.waterSky = haveSky;
+	gl2wrap.water = true;
+	gl2wrap.uchanged = GL_TRUE;
+	return true;
+}
 
 /*
 ================

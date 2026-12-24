@@ -29,3 +29,8 @@ qboolean GL2_SetPostFXCombineEffect( qboolean enabled, GLuint historyTexture, GL
 qboolean GL2_SetHDREffect( qboolean enabled, int stage, GLuint auxiliaryTexture, float offsetX, float offsetY, float deltaTime, float exposureKey, float exposureBias, float exposureMin, float exposureMax, float adaptDark, float adaptBright, qboolean adaptation );
 qboolean GL2_SetSunShaftEffect( qboolean enabled, GLuint auxiliaryTexture, int stage, const float sunOrigin[3], const float sunColor[3], float strength, float farClip, float blurOffsetX, float blurOffsetY );
 qboolean GL2_SetShadowMapEffect( qboolean enabled, GLuint texture, const float nearMatrix[16], const float farMatrix[16], const float viewOrigin[3], const float viewForward[3], float splitDistance, float blendDistance, float strength, float bias, float filterRadius, int atlasSize );
+qboolean GL2_SetWaterEffect( qboolean enabled, GLuint normalTexture, GLuint sceneTexture,
+	GLuint depthTexture, const GLuint skyTextures[6], const float sceneViewport[4],
+	const float sceneTexel[2], const float depthParams[2], const float cameraPosition[3],
+	float time, float opacity, float normalScale, float refraction, float reflection,
+	float absorption, qboolean hasDepth );

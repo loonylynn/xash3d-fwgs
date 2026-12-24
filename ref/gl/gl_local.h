@@ -930,6 +930,12 @@ extern convar_t r_shadowmap_sun_z;
 extern convar_t r_ripple;
 extern convar_t r_ripple_updatetime;
 extern convar_t r_ripple_spawntime;
+extern convar_t r_water_shader;
+extern convar_t r_water_normalscale;
+extern convar_t r_water_refraction;
+extern convar_t r_water_reflection;
+extern convar_t r_water_opacity;
+extern convar_t r_water_absorption;
 extern convar_t r_large_lightmaps;
 extern convar_t r_scene_scale;
 extern convar_t r_temporal_feedback;
@@ -958,6 +964,9 @@ extern convar_t r_sunshafts_strength;
 extern convar_t r_sunshafts_resolution;
 
 void GL_ApplySunShafts( void );
+qboolean R_BeginWaterShader( float opacity );
+void R_EndWaterShader( void );
+void R_WaterShutdown( void );
 
 //
 // engine shared convars

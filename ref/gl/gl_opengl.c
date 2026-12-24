@@ -52,6 +52,12 @@ CVAR_DEFINE( r_vbo_overbrightmode, "gl_vbo_overbrightmode", "0", FCVAR_GLCONFIG,
 CVAR_DEFINE_AUTO( r_ripple, "0", FCVAR_GLCONFIG, "enable software-like water texture ripple simulation" );
 CVAR_DEFINE_AUTO( r_ripple_updatetime, "0.05", FCVAR_GLCONFIG, "how fast ripple simulation is" );
 CVAR_DEFINE_AUTO( r_ripple_spawntime, "0.1", FCVAR_GLCONFIG, "how fast new ripples spawn" );
+CVAR_DEFINE_AUTO( r_water_shader, "1", FCVAR_GLCONFIG, "enable shader-based water refraction and reflection" );
+CVAR_DEFINE_AUTO( r_water_normalscale, "0.55", FCVAR_GLCONFIG, "water normal-map strength" );
+CVAR_DEFINE_AUTO( r_water_refraction, "2.5", FCVAR_GLCONFIG, "water refraction distortion in pixels" );
+CVAR_DEFINE_AUTO( r_water_reflection, "0.35", FCVAR_GLCONFIG, "water Fresnel reflection strength" );
+CVAR_DEFINE_AUTO( r_water_opacity, "0.65", FCVAR_GLCONFIG, "water surface tint opacity multiplier" );
+CVAR_DEFINE_AUTO( r_water_absorption, "0.0005", FCVAR_GLCONFIG, "water depth absorption strength" );
 CVAR_DEFINE_AUTO( r_large_lightmaps, "0", FCVAR_GLCONFIG|FCVAR_LATCH, "enable larger lightmap atlas textures (might break custom renderer mods)" );
 CVAR_DEFINE_AUTO( r_scene_scale, "1.0", FCVAR_GLCONFIG, "render the 3D scene at this fraction of the window resolution (0.1 to 8.0), HUD is unaffected" );
 CVAR_DEFINE_AUTO( r_temporal_feedback, "0", 0, "temporal frame-feedback strength (0 to 0.95)" );
@@ -1315,6 +1321,12 @@ static void GL_InitCommands( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_ripple );
 	gEngfuncs.Cvar_RegisterVariable( &r_ripple_updatetime );
 	gEngfuncs.Cvar_RegisterVariable( &r_ripple_spawntime );
+	gEngfuncs.Cvar_RegisterVariable( &r_water_shader );
+	gEngfuncs.Cvar_RegisterVariable( &r_water_normalscale );
+	gEngfuncs.Cvar_RegisterVariable( &r_water_refraction );
+	gEngfuncs.Cvar_RegisterVariable( &r_water_reflection );
+	gEngfuncs.Cvar_RegisterVariable( &r_water_opacity );
+	gEngfuncs.Cvar_RegisterVariable( &r_water_absorption );
 	gEngfuncs.Cvar_RegisterVariable( &r_shadows );
 	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap );
 	gEngfuncs.Cvar_RegisterVariable( &r_shadowmap_size );
@@ -1498,6 +1510,7 @@ void R_Shutdown( void )
 
 	GL_RemoveCommands();
 	GL_FreeRenderTargets();
+	R_WaterShutdown();
 	R_ShutdownImages();
 #if !XASH_GLES && !XASH_GL_STATIC
 	GL2_ShimShutdown();

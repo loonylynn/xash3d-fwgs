@@ -692,3 +692,258 @@ qboolean R_UploadRipples( texture_t *image )
 
 	return true;
 }
+
+
+/*
+=============================================================================
+
+PRIMEXT-STYLE SHADER WATER
+
+The normal-map sequence follows PrimeXT's gfx/water/water_normal_N naming
+and animation cadence. Scene color is copied before the transparent water
+pass; a depth texture is captured when the active target supports it.
+
+=============================================================================
+*/
+#define MAX_WATER_NORMALS 32
+
+static int s_waterNormalTextures[MAX_WATER_NORMALS];
+static int s_waterNormalCount;
+static GLuint s_waterSceneTexture;
+static GLuint s_waterDepthTexture;
+static int s_waterCaptureWidth;
+static int s_waterCaptureHeight;
+
+static void R_InitWaterNormalTextures( void )
+{
+	if( s_waterNormalCount )
+		return;
+
+	for( int i = 0; i < MAX_WATER_NORMALS; i++ )
+	{
+		char name[64];
+		Q_snprintf( name, sizeof( name ), "gfx/water/water_normal_%d", i );
+		int texnum = GL_LoadTexture( name, NULL, 0, TF_NORMALMAP );
+		if( !texnum )
+			break;
+		s_waterNormalTextures[s_waterNormalCount++] = texnum;
+	}
+
+	// Keep shader water usable on stock installs without external normal maps.
+	if( !s_waterNormalCount )
+	{
+		byte normalPixels[64 * 64 * 4];
+		for( int y = 0; y < 64; y++ )
+		{
+			for( int x = 0; x < 64; x++ )
+			{
+				const float fx = (float)x * 0.16f + sin( (float)y * 0.07f ) * 1.4f;
+				const float fy = (float)y * 0.14f + sin( (float)x * 0.09f ) * 1.2f;
+				const float nx = sin( fx ) * 0.22f;
+				const float ny = cos( fy ) * 0.22f;
+				const float nz = sqrt( Q_max( 0.1f, 1.0f - nx * nx - ny * ny ));
+				const int offset = ( y * 64 + x ) * 4;
+				normalPixels[offset + 0] = (byte)bound( 0.0f, 128.0f + nx * 127.0f, 255.0f );
+				normalPixels[offset + 1] = (byte)bound( 0.0f, 128.0f + ny * 127.0f, 255.0f );
+				normalPixels[offset + 2] = (byte)bound( 0.0f, 128.0f + nz * 127.0f, 255.0f );
+				normalPixels[offset + 3] = 255;
+			}
+		}
+		int texnum = GL_CreateTexture( "*primext_water_fallback_normal", 64, 64,
+			normalPixels, TF_NORMALMAP );
+		if( texnum )
+			s_waterNormalTextures[s_waterNormalCount++] = texnum;
+	}
+}
+
+static qboolean R_EnsureWaterCaptureTextures( int width, int height )
+{
+	if( width <= 0 || height <= 0 )
+		return false;
+
+	if( !s_waterSceneTexture )
+		pglGenTextures( 1, &s_waterSceneTexture );
+	if( !s_waterSceneTexture )
+		return false;
+
+	if( s_waterCaptureWidth != width || s_waterCaptureHeight != height )
+	{
+		if( !s_waterDepthTexture )
+			pglGenTextures( 1, &s_waterDepthTexture );
+
+		GLint previousBinding = 0;
+		const int previousTMU = glState.activeTMU;
+		GL_SelectTexture( XASH_TEXTURE0 );
+		pglGetIntegerv( GL_TEXTURE_BINDING_2D, &previousBinding );
+
+		pglBindTexture( GL_TEXTURE_2D, s_waterSceneTexture );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+		pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+		pglTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0,
+			GL_RGBA, GL_UNSIGNED_BYTE, NULL );
+
+		if( s_waterDepthTexture )
+		{
+			pglBindTexture( GL_TEXTURE_2D, s_waterDepthTexture );
+			pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+			pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+			pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+			pglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+			pglTexImage2D( GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, width, height, 0,
+				GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, NULL );
+		}
+
+		pglBindTexture( GL_TEXTURE_2D, previousBinding );
+		GL_SelectTexture( XASH_TEXTURE0 + previousTMU );
+		s_waterCaptureWidth = width;
+		s_waterCaptureHeight = height;
+	}
+
+	return s_waterSceneTexture != 0;
+}
+
+qboolean R_BeginWaterShader( float opacity )
+{
+#if !XASH_GL_STATIC && !XASH_GLES
+	if( !r_water_shader.value || glConfig.max_teximage_units < 4 ||
+		!GL_Support( GL_SHADER_OBJECTS_EXT ) || !GL_Support( GL_SHADER_GLSL100_EXT ))
+		return false;
+
+	if( FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP | RF_DRAW_OVERVIEW | RF_ONLY_CLIENTDRAW ))
+		return false;
+
+	R_InitWaterNormalTextures();
+	if( !s_waterNormalCount )
+		return false;
+
+	GLint viewport[4] = { 0, 0, 0, 0 };
+	pglGetIntegerv( GL_VIEWPORT, viewport );
+	const int width = viewport[2];
+	const int height = viewport[3];
+	if( !R_EnsureWaterCaptureTextures( width, height ))
+		return false;
+
+	const qboolean useMSAA = tr.targets.msaa.fbo != 0;
+	if( useMSAA && ( !tr.targets.scene.fbo || !GL_Support( GL_FRAMEBUFFER_BLIT_EXT )))
+		return false;
+
+	GLint savedReadFramebuffer = 0;
+	GLint savedDrawFramebuffer = 0;
+	const qboolean haveFBO = GL_Support( GL_FRAMEBUFFER_OBJECT_EXT );
+	if( haveFBO )
+	{
+		pglGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &savedReadFramebuffer );
+		pglGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &savedDrawFramebuffer );
+	}
+
+	// Resolve only color from MSAA. The non-MSAA scene target does not have
+	// a depth attachment in this configuration, so absorption is skipped.
+	if( useMSAA )
+	{
+		pglBindFramebuffer( GL_READ_FRAMEBUFFER, tr.targets.msaa.fbo );
+		pglBindFramebuffer( GL_DRAW_FRAMEBUFFER, tr.targets.scene.fbo );
+		pglBlitFramebuffer( 0, 0, tr.targets.msaa.width, tr.targets.msaa.height,
+			0, 0, tr.targets.scene.width, tr.targets.scene.height,
+			GL_COLOR_BUFFER_BIT, GL_NEAREST );
+		pglBindFramebuffer( GL_READ_FRAMEBUFFER, tr.targets.scene.fbo );
+	}
+
+	const int previousTMU = glState.activeTMU;
+	GLint previousBinding = 0;
+	GL_SelectTexture( XASH_TEXTURE0 );
+	pglGetIntegerv( GL_TEXTURE_BINDING_2D, &previousBinding );
+
+	pglBindTexture( GL_TEXTURE_2D, s_waterSceneTexture );
+	pglCopyTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0,
+		viewport[0], viewport[1], width, height );
+
+	qboolean hasDepth = !useMSAA && s_waterDepthTexture && GL_Support( GL_DEPTH_TEXTURE );
+	if( hasDepth )
+	{
+		pglBindTexture( GL_TEXTURE_2D, s_waterDepthTexture );
+		pglCopyTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0,
+			viewport[0], viewport[1], width, height );
+	}
+
+	pglBindTexture( GL_TEXTURE_2D, previousBinding );
+	GL_SelectTexture( XASH_TEXTURE0 + previousTMU );
+
+	if( haveFBO )
+	{
+		pglBindFramebuffer( GL_READ_FRAMEBUFFER, savedReadFramebuffer );
+		pglBindFramebuffer( GL_DRAW_FRAMEBUFFER, savedDrawFramebuffer );
+	}
+
+	int normalFrame = (int)( gp_cl->time * 20.0 ) % s_waterNormalCount;
+	if( normalFrame < 0 )
+		normalFrame += s_waterNormalCount;
+	const gl_texture_t *normal = R_GetTexture( s_waterNormalTextures[normalFrame] );
+	if( !normal || !normal->texnum )
+		return false;
+
+	GLuint skyTextures[6] = { 0, 0, 0, 0, 0, 0 };
+	qboolean haveSky = true;
+	for( int i = 0; i < 6; i++ )
+	{
+		const int skyIndex = tr.skyboxTextures[r_skyTexOrder[i]];
+		const gl_texture_t *sky = skyIndex ? R_GetTexture( skyIndex ) : NULL;
+		if( !sky || !sky->texnum )
+		{
+			haveSky = false;
+			break;
+		}
+		skyTextures[i] = sky->texnum;
+	}
+
+	float projection[16];
+	pglGetFloatv( GL_PROJECTION_MATRIX, projection );
+	const float sceneViewport[4] = {
+		(float)viewport[0], (float)viewport[1], (float)width, (float)height
+	};
+	const float sceneTexel[2] = { 1.0f / (float)width, 1.0f / (float)height };
+	const float depthParams[2] = { projection[10], projection[14] };
+
+	if( !GL2_SetWaterEffect( true, normal->texnum, s_waterSceneTexture,
+		hasDepth ? s_waterDepthTexture : 0, haveSky ? skyTextures : NULL,
+		sceneViewport, sceneTexel, depthParams, RI.rvp.vieworigin,
+		gp_cl->time, opacity, r_water_normalscale.value,
+		r_water_refraction.value, r_water_reflection.value,
+		r_water_absorption.value, hasDepth ))
+		return false;
+
+	return true;
+#else
+	(void)opacity;
+	return false;
+#endif
+}
+
+void R_EndWaterShader( void )
+{
+#if !XASH_GL_STATIC && !XASH_GLES
+	GL2_SetWaterEffect( false, 0, 0, 0, NULL, NULL, NULL, NULL, NULL,
+		0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false );
+#endif
+}
+
+void R_WaterShutdown( void )
+{
+	R_EndWaterShader();
+
+	if( s_waterSceneTexture )
+		pglDeleteTextures( 1, &s_waterSceneTexture );
+	if( s_waterDepthTexture )
+		pglDeleteTextures( 1, &s_waterDepthTexture );
+	s_waterSceneTexture = 0;
+	s_waterDepthTexture = 0;
+	s_waterCaptureWidth = 0;
+	s_waterCaptureHeight = 0;
+
+	for( int i = 0; i < s_waterNormalCount; i++ )
+		if( s_waterNormalTextures[i] )
+			GL_FreeTexture( s_waterNormalTextures[i] );
+	memset( s_waterNormalTextures, 0, sizeof( s_waterNormalTextures ));
+	s_waterNormalCount = 0;
+}
