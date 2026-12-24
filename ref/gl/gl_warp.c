@@ -709,6 +709,7 @@ pass; a depth texture is captured when the active target supports it.
 
 static int s_waterNormalTextures[MAX_WATER_NORMALS];
 static int s_waterNormalCount;
+static int s_waterDuDvTexture;
 static GLuint s_waterSceneTexture;
 static GLuint s_waterDepthTexture;
 static int s_waterCaptureWidth;
@@ -716,8 +717,25 @@ static int s_waterCaptureHeight;
 
 static void R_InitWaterNormalTextures( void )
 {
+	if( !s_waterDuDvTexture )
+	{
+		s_waterDuDvTexture = GL_LoadTexture( "gfx/water/water_coast01_dudv.tga", NULL, 0, 0 );
+		if( !s_waterDuDvTexture )
+		{
+			const byte flatDuDv[4] = { 128, 128, 128, 255 };
+			s_waterDuDvTexture = GL_CreateTexture( "*primext_water_fallback_dudv", 1, 1, flatDuDv, 0 );
+		}
+	}
+
 	if( s_waterNormalCount )
 		return;
+
+	int coastNormal = GL_LoadTexture( "gfx/water/water_coast01_normal.tga", NULL, 0, TF_NORMALMAP );
+	if( coastNormal )
+	{
+		s_waterNormalTextures[s_waterNormalCount++] = coastNormal;
+		return;
+	}
 
 	for( int i = 0; i < MAX_WATER_NORMALS; i++ )
 	{
@@ -807,7 +825,7 @@ static qboolean R_EnsureWaterCaptureTextures( int width, int height )
 qboolean R_BeginWaterShader( float opacity )
 {
 #if !XASH_GL_STATIC && !XASH_GLES
-	if( !r_water_shader.value || glConfig.max_teximage_units < 4 ||
+	if( !r_water_shader.value || glConfig.max_teximage_units < 5 ||
 		!GL_Support( GL_SHADER_OBJECTS_EXT ) || !GL_Support( GL_SHADER_GLSL100_EXT ))
 		return false;
 
@@ -815,7 +833,10 @@ qboolean R_BeginWaterShader( float opacity )
 		return false;
 
 	R_InitWaterNormalTextures();
-	if( !s_waterNormalCount )
+	if( !s_waterNormalCount || !s_waterDuDvTexture )
+		return false;
+	const gl_texture_t *dudv = R_GetTexture( s_waterDuDvTexture );
+	if( !dudv || !dudv->texnum )
 		return false;
 
 	GLint viewport[4] = { 0, 0, 0, 0 };
@@ -905,7 +926,7 @@ qboolean R_BeginWaterShader( float opacity )
 	const float sceneTexel[2] = { 1.0f / (float)width, 1.0f / (float)height };
 	const float depthParams[2] = { projection[10], projection[14] };
 
-	if( !GL2_SetWaterEffect( true, normal->texnum, s_waterSceneTexture,
+	if( !GL2_SetWaterEffect( true, normal->texnum, dudv->texnum, s_waterSceneTexture,
 		hasDepth ? s_waterDepthTexture : 0, haveSky ? skyTextures : NULL,
 		sceneViewport, sceneTexel, depthParams, RI.rvp.vieworigin,
 		gp_cl->time, opacity, r_water_normalscale.value,
@@ -923,7 +944,7 @@ qboolean R_BeginWaterShader( float opacity )
 void R_EndWaterShader( void )
 {
 #if !XASH_GL_STATIC && !XASH_GLES
-	GL2_SetWaterEffect( false, 0, 0, 0, NULL, NULL, NULL, NULL, NULL,
+	GL2_SetWaterEffect( false, 0, 0, 0, 0, NULL, NULL, NULL, NULL, NULL,
 		0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false );
 #endif
 }
@@ -946,4 +967,7 @@ void R_WaterShutdown( void )
 			GL_FreeTexture( s_waterNormalTextures[i] );
 	memset( s_waterNormalTextures, 0, sizeof( s_waterNormalTextures ));
 	s_waterNormalCount = 0;
+	if( s_waterDuDvTexture )
+		GL_FreeTexture( s_waterDuDvTexture );
+	s_waterDuDvTexture = 0;
 }
