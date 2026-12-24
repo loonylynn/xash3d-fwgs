@@ -111,7 +111,7 @@ typedef struct
 	GLint uHDRAdaptDark, uHDRAdaptBright, uHDRAdaptation;
 	GLint uPostFXHistory, uPostFXBloom;
 	GLint uPostFXBloomIntensity, uPostFXHistoryStrength;
-	GLint uWaterNormal, uWaterScene, uWaterDepth;
+	GLint uWaterNormal, uWaterDuDv, uWaterScene, uWaterDepth;
 	GLint uWaterSceneViewport, uWaterSceneTexel, uWaterDepthParams;
 	GLint uWaterCameraPosition, uWaterTime, uWaterOpacity;
 	GLint uWaterNormalScale, uWaterRefraction, uWaterReflection;
@@ -162,11 +162,11 @@ static struct
 	GLfloat waterReflection;
 	GLfloat waterAbsorption;
 	GLfloat waterHasDepth;
-	GLint waterPreviousBinding[10];
-	GLint waterPreviousTexture[10];
-	GLint waterPreviousTextureIndex[10];
-	GLint waterPreviousTarget[10];
-	qboolean waterBindingSaved[10];
+	GLint waterPreviousBinding[11];
+	GLint waterPreviousTexture[11];
+	GLint waterPreviousTextureIndex[11];
+	GLint waterPreviousTarget[11];
+	qboolean waterBindingSaved[11];
 	GLfloat alpharef;
 	qboolean film_grain;
 	GLfloat film_grain_strength;
@@ -539,6 +539,7 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 	prog->uPostFXBloomIntensity = pglGetUniformLocationARB( glprog, "uPostFXBloomIntensity" );
 	prog->uPostFXHistoryStrength = pglGetUniformLocationARB( glprog, "uPostFXHistoryStrength" );
 	prog->uWaterNormal = pglGetUniformLocationARB( glprog, "uWaterNormal" );
+	prog->uWaterDuDv = pglGetUniformLocationARB( glprog, "uWaterDuDv" );
 	prog->uWaterScene = pglGetUniformLocationARB( glprog, "uWaterScene" );
 	prog->uWaterDepth = pglGetUniformLocationARB( glprog, "uWaterDepth" );
 	prog->uWaterSceneViewport = pglGetUniformLocationARB( glprog, "uWaterSceneViewport" );
@@ -609,12 +610,13 @@ static gl2wrap_prog_t *GL2_GetProg( const GLuint flags )
 		if( prog->uWaterNormal >= 0 ) pglUniform1iARB( prog->uWaterNormal, 1 );
 		if( prog->uWaterScene >= 0 ) pglUniform1iARB( prog->uWaterScene, 2 );
 		if( prog->uWaterDepth >= 0 ) pglUniform1iARB( prog->uWaterDepth, 3 );
+		if( prog->uWaterDuDv >= 0 ) pglUniform1iARB( prog->uWaterDuDv, 4 );
 	}
 	if( FBitSet( prog->flags, BIT( GL2_FLAG_WATER_SKY )))
 	{
 		for( i = 0; i < 6; i++ )
 			if( prog->uWaterSky[i] >= 0 )
-				pglUniform1iARB( prog->uWaterSky[i], 4 + i );
+				pglUniform1iARB( prog->uWaterSky[i], 5 + i );
 	}
 	if( gl2wrap.cur_prog )
 		pglUseProgramObjectARB( gl2wrap.cur_prog->glprog );
@@ -1422,7 +1424,7 @@ Bind PrimeXT-style water inputs for subsequent water polygons.
 */
 static void GL2_WaterRestoreBindings( void )
 {
-	for( int unit = 1; unit < 10; unit++ )
+	for( int unit = 1; unit < 11; unit++ )
 	{
 		if( !gl2wrap.waterBindingSaved[unit] )
 			continue;
@@ -1450,7 +1452,7 @@ static void GL2_WaterBindTexture( int unit, GLuint texture )
 	glState.currentTextureTargets[unit] = GL_TEXTURE_2D;
 }
 
-qboolean GL2_SetWaterEffect( qboolean enabled, GLuint normalTexture, GLuint sceneTexture,
+qboolean GL2_SetWaterEffect( qboolean enabled, GLuint normalTexture, GLuint dudvTexture, GLuint sceneTexture,
 	GLuint depthTexture, const GLuint skyTextures[6], const float sceneViewport[4],
 	const float sceneTexel[2], const float depthParams[2], const float cameraPosition[3],
 	float time, float opacity, float normalScale, float refraction, float reflection,
@@ -1467,11 +1469,11 @@ qboolean GL2_SetWaterEffect( qboolean enabled, GLuint normalTexture, GLuint scen
 		GL2_WaterRestoreBindings();
 		return true;
 	}
-	if( glConfig.max_teximage_units < 4 || !normalTexture || !sceneTexture ||
+	if( glConfig.max_teximage_units < 5 || !normalTexture || !dudvTexture || !sceneTexture ||
 		!sceneViewport || !sceneTexel || !depthParams || !cameraPosition )
 		return false;
 
-	qboolean haveSky = skyTextures != NULL && glConfig.max_teximage_units >= 10;
+	qboolean haveSky = skyTextures != NULL && glConfig.max_teximage_units >= 11;
 	if( haveSky )
 		for( int i = 0; i < 6; i++ )
 			if( !skyTextures[i] )
@@ -1500,11 +1502,12 @@ qboolean GL2_SetWaterEffect( qboolean enabled, GLuint normalTexture, GLuint scen
 	gl2wrap.waterPreviousTMU = glState.activeTMU;
 	GL2_WaterBindTexture( 1, normalTexture );
 	GL2_WaterBindTexture( 2, sceneTexture );
+	GL2_WaterBindTexture( 4, dudvTexture );
 	if( hasDepth && depthTexture )
 		GL2_WaterBindTexture( 3, depthTexture );
 	if( haveSky )
 		for( int i = 0; i < 6; i++ )
-			GL2_WaterBindTexture( 4 + i, skyTextures[i] );
+			GL2_WaterBindTexture( 5 + i, skyTextures[i] );
 	GL_SelectTexture( XASH_TEXTURE0 + gl2wrap.waterPreviousTMU );
 
 	memcpy( gl2wrap.waterSceneViewport, sceneViewport, sizeof( gl2wrap.waterSceneViewport ));
