@@ -1602,10 +1602,15 @@ static void R_DrawTextureChains( void )
 		if( !s || ( i == tr.skytexturenum ))
 			continue;
 
-		if(( s->flags & SURF_DRAWTURB ) && gp_movevars->wateralpha < 1.0f )
+		if(( s->flags & SURF_DRAWTURB ) &&
+			( gp_movevars->wateralpha < 1.0f
+#if !XASH_GL_STATIC && !XASH_GLES
+			|| r_water_shader.value
+#endif
+			))
 		{
 			R_AddToSeparatePass( &draw_wateralpha, i );
-			continue;	// draw translucent water later
+			continue;	// draw transparent or shader water after the opaque scene
 		}
 
 		if( FBitSet( gp_host->features, ENGINE_QUAKE_COMPATIBLE ) && FBitSet( s->flags, SURF_TRANSPARENT ))
@@ -1698,6 +1703,16 @@ void R_DrawWaterSurfaces( void )
 	{
 		pglDisable( GL_BLEND );
 		pglDepthMask( GL_FALSE );
+		pglDisable( GL_ALPHA_TEST );
+		pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
+		pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+	}
+	else if( gp_movevars->wateralpha >= 1.0f && r_water_shader.value )
+	{
+		// The shader was requested but unavailable (for example, no usable
+		// scene capture). Preserve opaque-water depth writes in the fallback.
+		pglDisable( GL_BLEND );
+		pglDepthMask( GL_TRUE );
 		pglDisable( GL_ALPHA_TEST );
 		pglTexEnvi( GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE );
 		pglColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
