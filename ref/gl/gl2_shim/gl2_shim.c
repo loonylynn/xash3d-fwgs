@@ -1195,6 +1195,10 @@ static void APIENTRY GL2_Begin( GLenum prim )
 	gl2wrap.begin = gl2wrap.end;
 	// pos always enabled
 	SetBits( gl2wrap.cur_flags, BIT( GL2_ATTR_POS ));
+	// Shader water consumes the current vertex colour as its material tint.
+	// Enable it before vertices are recorded, not only when the batch flushes.
+	if( gl2wrap.water )
+		SetBits( gl2wrap.cur_flags, BIT( GL2_ATTR_COLOR ) | BIT( GL2_ATTR_TEXCOORD0 ));
 	if( gl2wrap.film_grain )
 		SetBits( gl2wrap.cur_flags, BIT( GL2_FLAG_FILM_GRAIN ));
 	if( gl2wrap.bloom )
